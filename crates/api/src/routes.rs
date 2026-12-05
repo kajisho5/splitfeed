@@ -224,18 +224,32 @@ struct SessionInfo {
     csrf: String,
     app_version: &'static str,
     secrets_persistent: bool,
+    /// 画面が残り時間や上限を文にするための値。
+    input_reconnect_grace_ms: u64,
+    queue_max_age_ms: u64,
+    max_destinations: usize,
+}
+
+fn millis(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 async fn session_info(State(state): State<AppState>, request: Request) -> Response {
     // 検査を通っているので、合い鍵は有効。
     let csrf = guard::session_token(request.headers()).and_then(|token| state.auth.session(token));
     match csrf {
-        Some(csrf) => Json(SessionInfo {
-            csrf: csrf.expose().to_owned(),
-            app_version: env!("CARGO_PKG_VERSION"),
-            secrets_persistent: state.service.secrets_persistent(),
-        })
-        .into_response(),
+        Some(csrf) => {
+            let limits = state.service.limits();
+            Json(SessionInfo {
+                csrf: csrf.expose().to_owned(),
+                app_version: env!("CARGO_PKG_VERSION"),
+                secrets_persistent: state.service.secrets_persistent(),
+                input_reconnect_grace_ms: millis(limits.input_reconnect_grace),
+                queue_max_age_ms: millis(limits.queue_max_age),
+                max_destinations: limits.max_destinations,
+            })
+            .into_response()
+        }
         None => error_body(StatusCode::UNAUTHORIZED, "unauthenticated"),
     }
 }

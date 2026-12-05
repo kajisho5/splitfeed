@@ -380,6 +380,11 @@ impl Service {
         self.view(snapshot)
     }
 
+    /// いまの上限。画面が残り時間や件数を文にするのに使う。
+    pub fn limits(&self) -> splitfeed_core::Limits {
+        self.config().limits.to_limits()
+    }
+
     pub fn secrets_persistent(&self) -> bool {
         self.secrets.persistent()
     }
