@@ -47,6 +47,16 @@ jobs:
       - name: ffmpeg のバージョン
         run: ffmpeg -version
 
+      # 画面のファイル（web/dist）は実行ファイルに埋め込むので、Rust より先に組み立てる。
+      # Node はランナーに入っているものを使う（Vite 8 は Node 20.19 以上か 22.12 以上が要る）。
+      - name: 画面の検査と組み立て
+        working-directory: web
+        run: |
+          node --version
+          npm ci
+          npm run check
+          npm run build
+
       - name: 書式
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -57,6 +67,15 @@ jobs:
       # ffmpeg を使うテスト（#[ignore] 付き）も含めて全部走らせる
       - name: テスト
         run: cargo test --workspace --locked -- --include-ignored
+
+      # 本物のアプリを起動して、ブラウザ（Chromium）で管理画面を端から端まで確かめる
+      - name: 画面のテスト（Linux）
+        if: runner.os == 'Linux'
+        working-directory: web
+        run: |
+          cargo build --locked -p splitfeed -p splitfeed-testkit
+          npx playwright install --with-deps chromium
+          npx playwright test --trace off
 
   fuzz:
     name: fuzz (短時間)

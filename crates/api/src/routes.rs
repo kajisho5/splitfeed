@@ -36,6 +36,8 @@ pub struct AppState {
     pub port: u16,
     /// 止める合図。状態を流し続ける接続を閉じるのに使う。
     pub shutdown: CancellationToken,
+    /// 一回限りのコードが合い鍵に替わったときに呼ぶ。コードを渡すのに使ったファイルを消すため。
+    pub on_session_opened: Arc<dyn Fn() + Send + Sync>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -173,6 +175,7 @@ struct Bootstrap {
 async fn open_session(State(state): State<AppState>, Form(form): Form<Bootstrap>) -> Response {
     match state.auth.redeem(&form.code) {
         Ok(session) => {
+            (state.on_session_opened)();
             let cookie = format!(
                 "{SESSION_COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
                 session.token.expose(),

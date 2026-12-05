@@ -114,6 +114,7 @@ impl App {
             assets: Arc::new(Page),
             port,
             shutdown: cancel.clone(),
+            on_session_opened: Arc::new(|| {}),
         };
         tokio::spawn(splitfeed_api::serve(listener, state, cancel.clone()));
         App {

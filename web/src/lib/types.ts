@@ -76,7 +76,7 @@ export type PcCheck =
   | { status: 'alert'; count: number; first: FindingText | null }
   | { status: 'unknown'; why: 'not_judged' | 'format' | 'broken' | 'unreadable' | 'old' | 'ahead' };
 
-export type Notice = 'recovered_from_backup' | 'secrets_not_persistent';
+export type Notice = 'recovered_from_backup' | 'secrets_not_persistent' | 'no_trusted_roots';
 
 export interface StateView {
   at_unix_ms: number;
@@ -86,6 +86,8 @@ export interface StateView {
   inputs: InputView[];
   destinations: DestinationView[];
   keyless: Keyless[];
+  /// 配信先の並び順（設定に足した順）。
+  order: string[];
   pc_check: PcCheck;
   notices: Notice[];
 }

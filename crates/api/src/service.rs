@@ -36,6 +36,8 @@ pub enum Notice {
     RecoveredFromBackup,
     /// このOSではキーを保存できない。アプリを閉じると消える。
     SecretsNotPersistent,
+    /// このPCから信頼できる認証局を1つも読めなかった。rtmps:// の配信先にはつながらない。
+    NoTrustedRoots,
 }
 
 #[derive(Debug, Error)]
@@ -235,6 +237,8 @@ pub struct StateView {
     pub snapshot: Arc<Snapshot>,
     /// キーが保存されていないので、心臓部に渡していない配信先。
     pub keyless: Vec<Keyless>,
+    /// 配信先の並び順（設定に足した順）。画面はこの順に並べる。
+    pub order: Vec<String>,
     pub pc_check: PcCheck,
     pub notices: Vec<Notice>,
 }
@@ -359,6 +363,12 @@ impl Service {
     fn view(&self, snapshot: Arc<Snapshot>) -> StateView {
         StateView {
             keyless: self.keyless(),
+            order: self
+                .config()
+                .destinations
+                .iter()
+                .map(|entry| entry.id.clone())
+                .collect(),
             snapshot,
             pc_check: self.pc_check.borrow().clone(),
             notices: self.notices.clone(),

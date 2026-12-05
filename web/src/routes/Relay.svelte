@@ -2,7 +2,7 @@
   import { clock, mib } from '../lib/format';
   import { locale, t } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
-  import type { FindingText, PcCheck } from '../lib/types';
+  import type { FindingText, InputId, PcCheck } from '../lib/types';
   import Group, { type Row } from './Group.svelte';
 
   // 届かなくなったことに気づくための、このPCの時計。
@@ -20,34 +20,41 @@
 
   const groups = $derived.by(() => {
     if (!view) return [];
-    return view.inputs.map((input) => {
-      const rows: Row[] = view.destinations
-        .filter((destination) => destination.input === input.id)
-        .map((destination) => ({
-          id: destination.id,
-          name: destination.name,
-          state: destination.state,
-          reason: destination.reason,
-          retryInMs: destination.retry_in_ms,
-          sendRateBps: destination.send_rate_bps,
-          queueAgeMs: destination.queue_age_ms,
-          reconnects: destination.reconnects,
-        }));
-      for (const keyless of view.keyless) {
-        if (keyless.input !== input.id) continue;
-        rows.push({
-          id: keyless.id,
-          name: keyless.name,
-          state: 'needs_attention',
-          reason: 'keyless',
-          retryInMs: null,
-          sendRateBps: 0,
-          queueAgeMs: 0,
-          reconnects: 0,
-        });
-      }
-      return { input, rows };
-    });
+    // 設定に足した順に並べる。順番の表にまだ無いもの（足した直後）は最後に置く。
+    const place = (id: string) => {
+      const index = view.order.indexOf(id);
+      return index < 0 ? view.order.length : index;
+    };
+    const all: (Row & { input: InputId })[] = [
+      ...view.destinations.map((destination) => ({
+        id: destination.id,
+        name: destination.name,
+        input: destination.input,
+        state: destination.state,
+        // 入り直し待ちの理由は、直近のエラーに入っている。
+        reason: destination.reason ?? destination.last_error?.code ?? null,
+        retryInMs: destination.retry_in_ms,
+        sendRateBps: destination.send_rate_bps,
+        queueAgeMs: destination.queue_age_ms,
+        reconnects: destination.reconnects,
+      })),
+      // キーが無い配信先は心臓部に載っていないので、ここで行にする。
+      ...view.keyless.map((keyless) => ({
+        id: keyless.id,
+        name: keyless.name,
+        input: keyless.input,
+        state: 'needs_attention' as const,
+        reason: 'keyless',
+        retryInMs: null,
+        sendRateBps: 0,
+        queueAgeMs: 0,
+        reconnects: 0,
+      })),
+    ].sort((left, right) => place(left.id) - place(right.id));
+    return view.inputs.map((input) => ({
+      input,
+      rows: all.filter((row) => row.input === input.id),
+    }));
   });
 
   const empty = $derived(groups.every((group) => group.rows.length === 0));

@@ -128,6 +128,7 @@ const ja = {
 
   'notice.recovered_from_backup': '設定が壊れていたため、1つ前の設定に戻しました。配信先を確かめてください。',
   'notice.secrets_not_persistent': 'このOSではキーを保存できません。アプリを閉じると、キーは消えます。',
+  'notice.no_trusted_roots': 'このPCから信頼できる認証局を読めませんでした。rtmps:// の配信先にはつながりません。',
 
   'access.checking': '読み込んでいます',
   'access.denied.title': 'ここからは開けません',
@@ -319,6 +320,7 @@ const en: Record<Key, string> = {
 
   'notice.recovered_from_backup': 'The settings file was damaged, so the previous settings were restored. Check your destinations.',
   'notice.secrets_not_persistent': 'Keys cannot be saved on this OS. They are lost when the app closes.',
+  'notice.no_trusted_roots': 'No trusted certificate authorities could be read from this PC. rtmps:// destinations cannot connect.',
 
   'access.checking': 'Loading',
   'access.denied.title': 'This page cannot be opened from here',

@@ -3,6 +3,7 @@
   import { ApiFailure, api } from '../lib/api';
   import { timeOfDay } from '../lib/format';
   import { errorText, t } from '../lib/i18n.svelte';
+  import { live } from '../lib/live.svelte';
   import type { Diagnostics } from '../lib/types';
 
   let data = $state<Diagnostics | null>(null);
@@ -31,6 +32,15 @@
       if (error instanceof ApiFailure) failure = errorText(error.code);
       else throw error;
     }
+  }
+
+  /// 配信先の番号を、いまの表示名に直す。もう無い配信先は番号のまま出す。
+  function destinationName(id: string): string {
+    const state = live.state;
+    const found =
+      state?.destinations.find((entry) => entry.id === id) ??
+      state?.keyless.find((entry) => entry.id === id);
+    return found ? found.name : id;
   }
 
   // 新しいものを上に。
@@ -77,7 +87,7 @@
                 <td>{event.code}</td>
                 <td>
                   {event.input ? t(`input.name.${event.input}`) : ''}
-                  {event.destination ?? ''}
+                  {event.destination ? destinationName(event.destination) : ''}
                 </td>
                 <td class="detail">{event.detail}</td>
               </tr>
@@ -119,6 +129,8 @@
 
   table {
     width: 100%;
+    /* 狭い窓では、列をつぶさずに表ごと横へ送る。 */
+    min-width: 600px;
     border-collapse: collapse;
     font-size: 13px;
   }

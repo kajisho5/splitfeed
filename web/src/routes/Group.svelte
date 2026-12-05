@@ -2,7 +2,7 @@
   // 入力1つと、その先の配信先。線は行の位置を測ってから描く（行の高さが変わってもずれない）。
   import { ApiFailure, api } from '../lib/api';
   import { fps, kbps, seconds2, secondsLeft, count } from '../lib/format';
-  import { errorText, has, t, type Key } from '../lib/i18n.svelte';
+  import { errorText, has, locale, t, type Key } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
   import type { DestinationState, InputView } from '../lib/types';
 
@@ -65,13 +65,16 @@
     return has(key) ? t(key, { seconds: limit }) : t('reason.unknown');
   }
 
+  /// 文と文のつなぎ。日本語は句点で切れるので詰める。
+  const joint = $derived(locale.lang === 'ja' ? '' : ' ');
+
   function message(row: Row): string {
     if (row.state === 'backoff') {
       const wait =
         row.retryInMs && row.retryInMs > 0
           ? t('retry.in', { seconds: secondsLeft(row.retryInMs) })
           : t('retry.now');
-      return `${reasonText(row)} ${wait}`;
+      return `${reasonText(row)}${joint}${wait}`;
     }
     if (row.state === 'needs_resync') return reasonText(row);
     if (row.state === 'needs_attention') {
@@ -79,7 +82,7 @@
       const parts = [reasonText(row)];
       if (has(fix)) parts.push(t(fix as Key));
       if (row.reason !== 'keyless') parts.push(t('noRetry'));
-      return parts.join(' ');
+      return parts.join(joint);
     }
     return '';
   }
@@ -230,7 +233,7 @@
           </div>
           {#if text}
             <div class={`detail ${look.tone}`}>
-              <p>{text}{#if failed[row.id]} {failed[row.id]}{/if}</p>
+              <p>{text}{#if failed[row.id]}{joint}{failed[row.id]}{/if}</p>
               {#if row.state === 'needs_attention'}
                 <div class="actions">
                   <a class="button" href={`#/destinations/${encodeURIComponent(row.id)}`}>
@@ -405,6 +408,9 @@
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
+    /* 最後の行に1〜2文字だけ残さない。日本語は文節で折る（対応するブラウザだけ）。 */
+    text-wrap: pretty;
+    word-break: auto-phrase;
   }
 
   .actions {
