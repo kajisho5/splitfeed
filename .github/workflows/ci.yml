@@ -40,9 +40,16 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ffmpeg
 
+      # Chocolatey が PATH に置く ffmpeg.exe は、本物を別プロセスで起こす取り次ぎ役。
+      # それを止めても本物は動き続けるので、「送り手を止める」テストが成り立たない。
+      # 本物の置き場を PATH の先頭に足して、テストが本物を直接起こすようにする。
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg --no-progress -y
+        run: |
+          choco install ffmpeg --no-progress -y
+          $real = Get-ChildItem -Path "$env:ChocolateyInstall\lib\ffmpeg\tools" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $real) { throw "ffmpeg.exe が見つかりません" }
+          $real.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: ffmpeg のバージョン
         run: ffmpeg -version
