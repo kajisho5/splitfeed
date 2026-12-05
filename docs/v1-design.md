@@ -151,7 +151,57 @@
 
 ## 6. ひな形に入れるサービス
 
-<!--SERVICES-->
+調べた日：2026-12-05。公式のページを開いて確かめたものと、開けなかったものを分けて書きます。数字は変わりうるので、リリースのたびに見直します。
+
+### 6.1 考え方
+
+- 接続先（URL）をアプリが自動で入れるのは、**公式の資料で文字列を確かめられたものだけ**にします。確かめられなかったサービスは、ひな形を選んでも接続先は空のままで、「サービスの画面からコピーして貼ってください」と案内します。推測の URL は入れません。
+- 目安の数字（配信前チェックで比べる値）も、公式で確かめられたものだけを入れます。無い項目は比べません。
+- 「キーの扱い」の初期値は、公式に「使い回せる」と書いてあるものだけ「保存する」。書いていない・毎回変わるものは「配信のたびに入れる」。どちらも人が変えられます。
+- ひな形に無いサービスは、いまどおり「自分で入れる」で足せます。
+
+### 6.2 最初に入れるひな形（案）
+
+| サービス | 接続先を自動で入れるか | キーの扱いの初期値 | 目安（映像ビットレートの上限／キーフレーム間隔） | 確かさ |
+|---|---|---|---|---|
+| Twitch | 入れる：`rtmp://ingest.global-contribute.live-video.net/app` | 保存する | 6000 kbps（1080p60）／2 秒 | 公式を開いて確認。安全な接続（rtmps）の文字列とポートは未確認なので、実装の前に公式の一覧（ingest.twitch.tv/ingests）で確かめ、確かめられれば rtmps を使う |
+| YouTube Live | 入れない（貼ってもらう） | 保存する | 1080p60 で推奨 17 Mbps／推奨 2 秒・4 秒以下 | 数字とキーの使い回しは公式で確認。URL の文字列は公式のページでは未確認 |
+| Kick | 入れない（貼ってもらう） | 保存する | 最大 8000 kbps／2 秒 | 公式で確認。URL が全員共通かは明記なし |
+| Facebook Live | 入れない（貼ってもらう） | 配信のたびに入れる | 1080p60 で 9000 kbps／推奨 2 秒・4 秒以下 | 公式で確認。キーは初期設定では使い回せない。公式の資料の中でサーバー名が2通りある |
+| ツイキャス | 入れない（貼ってもらう） | 保存する※ | 映像と音声の合計が選んだ上限（1・6・60 Mbps）以下／2 秒 | 数字は公式で確認。URL は人ごと。固定かどうかは明記なし（※未確認なので、説明に「変わったら入れ直す」と書く） |
+| X のライブ | 入れない（貼ってもらう） | 保存する | キーフレーム間隔 3 秒。ビットレートは公式の2つのページで食い違う（推奨 9 Mbps・最大 12 Mbps と、推奨 12 Mbps・上限 40 Mbps）ので比べない | ヘルプの本文はこの環境から開けず、検索の要約のみ。キーの使い回しは開発者向け資料で確認 |
+| 17LIVE | 入れない（貼ってもらう） | 配信のたびに入れる | キーフレーム間隔 2 秒、縦 720×1280・30fps | 公式の手引きを確認。URL とキーはその都度発行する手順 |
+| 自分で入れる | — | 保存する | なし | いまと同じ |
+
+入れないもの（公式で確かめられなかったため）：ニコニコ生放送、TikTok LIVE、SHOWROOM、OPENREC、IRIAM。これらは「自分で入れる」で使えます。確かめられたら後から足します。
+
+### 6.3 縦型について分かったこと
+
+- YouTube Live：縦用に2本目のキーを選んで送る方式（公式）。SPLITFEED の「入力2＝縦型」と合います。
+- Twitch：ふつうの1本の RTMP では縦を受けません（縦横同時は別の仕組みが必須）。Twitch の配信先に縦型の入力を選んだら注意を出します。
+- Facebook Live：16:9 から大きく外れると受け付けないことがある（公式）。同じく注意を出します。
+- ほかは公式に記載なし（未確認）。注意は出しません。
+
+### 6.4 規約
+
+第三者のアプリが接続先を同梱することを、禁じる記述も許す記述も見つかりませんでした。規約の全文は読んでいないので「問題なし」とは言えません（未確認）。接続先を自動で入れるのを Twitch だけに絞っているのは、このためでもあります（Twitch は開発者向けの資料で取り込み先の一覧を配っています）。
+
+### 6.5 情報源の食い違い
+
+- X のライブの推奨値：ヘルプの2つのページで違う（上の表のとおり）
+- Facebook Live のサーバー名：開発者向け資料の中で `rtmp-api.facebook.com` と `rtmp-pc.facebook.com` の2つ。上限も 9000 kbps（開発者向け）と 15 Mbps（ヘルプ、要約のみ）で違う
+- Twitch の高画質配信の数字：同じ記事の中で2通りの書き方がある（ふつうの配信の 6000 kbps には影響なし）
+
+### 6.6 根拠
+
+- Twitch：https://help.twitch.tv/articles/en_US/Knowledge/broadcasting-guidelines 、https://ingest.twitch.tv/ingests 、https://dev.twitch.tv/docs/video-broadcast/ 、https://help.twitch.tv/articles/en_US/Knowledge/dual-format-vertical-video
+- YouTube Live：https://support.google.com/youtube/answer/2853702?hl=ja 、https://support.google.com/youtube/answer/9854503?hl=en 、https://support.google.com/youtube/answer/10364924?hl=en 、https://support.google.com/youtube/answer/2474026?hl=en
+- Kick：https://help.kick.com/en/articles/7066931-how-to-stream-on-kick-com
+- Facebook Live：https://developers.facebook.com/documentation/live-video-api/guides/streaming 、https://developers.facebook.com/documentation/live-video-api/reference 、https://www.facebook.com/help/587160588142067
+- ツイキャス：https://n.twitcasting.tv/help_encoding.php 、https://twitcasting.tv/helpcenter.php?pid=HELP_OBS_INDEX
+- X のライブ：https://docs.x.com/livestream-api/sources/create-source （開いて確認）、https://help.x.com/en/using-x/how-to-use-live-producer 、https://help.x.com/en/using-x/live-studio （要約のみ）
+- 17LIVE：https://jp.17.live/userguide/19197
+- ニコニコ生放送（入れない理由）：https://blog.nicovideo.jp/niconews/235926.html
 
 ## 7. 画面の見本（3案）
 

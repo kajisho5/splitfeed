@@ -128,7 +128,7 @@ const scenes = {
   'destination-template': head('配信先', '') + `<main class="narrow">
     <h1>配信先を足す</h1>
     <label class="field"><span>サービス</span><div class="box sel">あおぞら動画</div></label>
-    <p class="hint">選ぶと、接続先と、配信前チェックの目安が入ります。一覧に無いサービスは「そのほか」を選びます。</p>
+    <p class="hint">選ぶと、配信前チェックの目安が入ります。接続先は、公式の資料で確かめられたサービスだけ自動で入ります。一覧に無いサービスは「自分で入れる」を選びます。</p>
     <label class="field"><span>表示名</span><div class="box">あおぞら動画 メイン</div></label>
     <label class="field"><span>送る入力</span></label>
     <div class="row" style="gap:28px"><div class="radio on"><i></i>横型</div><div class="radio"><i></i>縦型</div></div>
