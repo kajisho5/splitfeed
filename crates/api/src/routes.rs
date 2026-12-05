@@ -22,7 +22,9 @@ use tokio_util::sync::CancellationToken;
 use crate::assets::{Assets, content_type};
 use crate::auth::{Auth, AuthError, SESSION_TTL};
 use crate::guard::{self, CSRF_HEADER, SESSION_COOKIE};
-use crate::service::{ApiError, DestinationInput, ErrorKind, Service};
+use crate::service::{
+    ApiError, DestinationInput, ErrorKind, Service, SetInput, SettingsInput, StartInput,
+};
 
 /// 受け取る本文の大きさの上限。設定の変更しか受けないので小さくてよい。
 const MAX_BODY: usize = 16 * 1024;
@@ -56,6 +58,14 @@ pub fn router(state: AppState) -> Router {
             put(destination_update).delete(destination_delete),
         )
         .route("/api/destinations/{id}/retry", post(destination_retry))
+        .route("/api/destinations/{id}/start", post(destination_start))
+        .route("/api/broadcast/start", post(broadcast_start))
+        .route("/api/broadcast/stop", post(broadcast_stop))
+        .route("/api/sets", post(set_create))
+        .route("/api/sets/active", post(set_activate))
+        .route("/api/sets/{id}", put(set_update).delete(set_delete))
+        .route("/api/services", get(services))
+        .route("/api/settings", put(settings_update))
         .route("/api/ingest", get(ingest_info))
         .route("/api/ingest/key", post(ingest_key))
         .route("/api/diagnostics", get(diagnostics))
@@ -350,6 +360,86 @@ async fn destination_retry(
 ) -> Result<StatusCode, ApiError> {
     state.service.retry_destination(&id)?;
     Ok(StatusCode::ACCEPTED)
+}
+
+async fn destination_start(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<StartInput>,
+) -> Result<StatusCode, ApiError> {
+    state.service.start_destination(&id, input)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn broadcast_start(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.service.start_broadcast()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn broadcast_stop(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.service.stop_broadcast()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn set_create(
+    State(state): State<AppState>,
+    Json(input): Json<SetInput>,
+) -> Result<Response, ApiError> {
+    let created = blocking(state.service, move |service| service.create_set(&input)).await?;
+    Ok((StatusCode::CREATED, Json(created)).into_response())
+}
+
+async fn set_update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<SetInput>,
+) -> Result<Response, ApiError> {
+    let updated = blocking(state.service, move |service| {
+        service.update_set(&id, &input)
+    })
+    .await?;
+    Ok(Json(updated).into_response())
+}
+
+async fn set_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    blocking(state.service, move |service| service.delete_set(&id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveSet {
+    /// 使う配信セット。`null` は「有効な配信先すべて」。
+    id: Option<String>,
+}
+
+async fn set_activate(
+    State(state): State<AppState>,
+    Json(request): Json<ActiveSet>,
+) -> Result<StatusCode, ApiError> {
+    blocking(state.service, move |service| {
+        service.activate_set(request.id)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn services(State(state): State<AppState>) -> Response {
+    Json(state.service.services()).into_response()
+}
+
+async fn settings_update(
+    State(state): State<AppState>,
+    Json(input): Json<SettingsInput>,
+) -> Result<StatusCode, ApiError> {
+    blocking(state.service, move |service| {
+        service.update_settings(&input)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn ingest_info(State(state): State<AppState>) -> Response {

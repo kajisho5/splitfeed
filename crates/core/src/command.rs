@@ -13,6 +13,8 @@ pub enum Command {
     StopRelay,
     /// 配信先を加える、または同じ ID のものを置き換える。
     UpsertDestination(DestinationConfig),
+    /// 複数の配信先を、まとめて加えるか置き換える（全部届くか、1つも届かないか）。
+    UpsertDestinations(Vec<DestinationConfig>),
     RemoveDestination(String),
     /// 開始待ち・キー待ちの配信先へ送り始める。入力が来ていない配信先には効かない。
     StartDestinations(Vec<DestinationStart>),

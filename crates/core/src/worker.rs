@@ -22,9 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::backoff;
 use crate::fanout::{AttachError, Phase, Resync};
 use crate::media::MessageKind;
-use crate::model::{
-    DestinationConfig, DestinationState, ReasonCode, Scheme, Secret, StartPolicy,
-};
+use crate::model::{DestinationConfig, DestinationState, ReasonCode, Scheme, Secret, StartPolicy};
 use crate::queue::{DestQueue, Overflow};
 use crate::relay::Ctx;
 use crate::session::{
@@ -103,6 +101,8 @@ impl DestShared {
             && !key.is_empty()
         {
             *self.session_key.lock().expect("session key lock") = Some(key);
+            // キーを断られて要確認になっていたら、新しいキーでつなぎ直させる。
+            self.retry.notify_waiters();
         }
         self.armed.send_replace(true);
     }
@@ -220,7 +220,10 @@ enum Next {
     Connect,
     Backoff(Failure),
     Attention(Failure),
-    Resync { epoch: u64, cause: Resync },
+    Resync {
+        epoch: u64,
+        cause: Resync,
+    },
     Exit,
 }
 
@@ -371,8 +374,15 @@ impl Worker {
                     self.set(DestinationState::NeedsAttention {
                         reason: failure.code,
                     });
+                    let mut armed = self.shared.armed.subscribe();
                     tokio::select! {
                         _ = self.cancel.cancelled() => Next::Exit,
+                        // 配信のたびに変わるキーは、入力が終わったら忘れる決まり。
+                        // 断られたキーを次の入力まで持ち越さない。
+                        _ = wait_over(&mut phase, None), if self.shared.config.key_per_session => {
+                            Next::WaitInput
+                        }
+                        _ = wait_disarmed(&mut armed) => Next::Gate,
                         _ = self.shared.retry.notified() => {
                             self.event("destination_retry_requested", "");
                             Next::Gate
@@ -383,9 +393,13 @@ impl Worker {
                     self.set(DestinationState::NeedsResync {
                         reason: cause.reason(),
                     });
-                    match self.wait_active(&mut phase, Some(epoch)).await {
-                        Some(_) => Next::Gate,
-                        None => Next::Exit,
+                    let mut armed = self.shared.armed.subscribe();
+                    tokio::select! {
+                        _ = wait_disarmed(&mut armed) => Next::Gate,
+                        active = self.wait_active(&mut phase, Some(epoch)) => match active {
+                            Some(_) => Next::Gate,
+                            None => Next::Exit,
+                        },
                     }
                 }
                 Next::Exit => break,

@@ -319,8 +319,14 @@ impl Relay {
 
     /// 命令を送る。返事を待たずに戻る。結果は状態の写しと出来事に現れる。
     pub fn send(&self, command: Command) -> Result<(), CommandError> {
-        if let Command::UpsertDestination(destination) = &command {
-            destination.validate()?;
+        match &command {
+            Command::UpsertDestination(destination) => destination.validate()?,
+            Command::UpsertDestinations(destinations) => {
+                for destination in destinations {
+                    destination.validate()?;
+                }
+            }
+            _ => {}
         }
         self.commands
             .try_send(Message::Command(command))
@@ -436,33 +442,11 @@ impl Supervisor {
         match command {
             Command::StartRelay => self.start_ingest().await,
             Command::StopRelay => self.stop_ingest("relay_stopped").await,
-            Command::UpsertDestination(destination) => {
-                if let Err(error) = destination.validate() {
-                    self.ctx.events.record(
-                        "destination_rejected",
-                        None,
-                        Some(&destination.id),
-                        error.to_string(),
-                    );
-                    return;
+            Command::UpsertDestination(destination) => self.upsert(destination),
+            Command::UpsertDestinations(destinations) => {
+                for destination in destinations {
+                    self.upsert(destination);
                 }
-                let previous = self.workers.remove(&destination.id);
-                if previous.is_none()
-                    && self.workers.len() >= self.ctx.config.limits.max_destinations
-                {
-                    self.ctx.events.record(
-                        "destination_rejected",
-                        None,
-                        Some(&destination.id),
-                        "the maximum number of destinations is reached",
-                    );
-                    return;
-                }
-                let previous = previous.map(|handle| {
-                    handle.cancel.cancel();
-                    handle.task
-                });
-                self.spawn_worker(destination, previous);
             }
             Command::RemoveDestination(id) => {
                 if let Some(handle) = self.workers.remove(&id) {
@@ -519,6 +503,33 @@ impl Supervisor {
                 ),
             },
         }
+    }
+
+    fn upsert(&mut self, destination: DestinationConfig) {
+        if let Err(error) = destination.validate() {
+            self.ctx.events.record(
+                "destination_rejected",
+                None,
+                Some(&destination.id),
+                error.to_string(),
+            );
+            return;
+        }
+        let previous = self.workers.remove(&destination.id);
+        if previous.is_none() && self.workers.len() >= self.ctx.config.limits.max_destinations {
+            self.ctx.events.record(
+                "destination_rejected",
+                None,
+                Some(&destination.id),
+                "the maximum number of destinations is reached",
+            );
+            return;
+        }
+        let previous = previous.map(|handle| {
+            handle.cancel.cancel();
+            handle.task
+        });
+        self.spawn_worker(destination, previous);
     }
 
     fn spawn_worker(&mut self, destination: DestinationConfig, previous: Option<JoinHandle<()>>) {

@@ -18,6 +18,8 @@ const TEMP: &str = "config.json.tmp";
 const BACKUP_TEMP: &str = "config.json.bak.tmp";
 /// 壊れていた設定を、調べられるように残しておく名前。
 const BROKEN: &str = "config.json.broken";
+/// 形の番号を上げる前の設定を、そのまま残しておく名前。
+const BEFORE_MIGRATION: &str = "config.json.before-migration";
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -69,13 +71,19 @@ impl Store {
     pub fn load(&self) -> Result<Option<Loaded>, StoreError> {
         let main = read_valid(&self.path(FILE));
         match main {
-            Ok(Some(config)) => Ok(Some(Loaded {
-                config,
-                recovered_from_backup: false,
-            })),
+            Ok(Some((config, migrated))) => {
+                if migrated {
+                    self.keep_before_migration()?;
+                    self.write_replacing(FILE, TEMP, &config)?;
+                }
+                Ok(Some(Loaded {
+                    config,
+                    recovered_from_backup: false,
+                }))
+            }
             Ok(None) => match read_valid(&self.path(BACKUP)) {
                 // 設定だけ消えてバックアップが残っている場合も、バックアップから戻す。
-                Ok(Some(config)) => {
+                Ok(Some((config, _))) => {
                     self.restore(&config, false)?;
                     Ok(Some(Loaded {
                         config,
@@ -89,7 +97,7 @@ impl Store {
                 }),
             },
             Err(file) => match read_valid(&self.path(BACKUP)) {
-                Ok(Some(config)) => {
+                Ok(Some((config, _))) => {
                     self.restore(&config, true)?;
                     Ok(Some(Loaded {
                         config,
@@ -103,6 +111,15 @@ impl Store {
                 Err(backup) => Err(StoreError::Damaged { file, backup }),
             },
         }
+    }
+
+    /// 形の番号を上げる前の設定ファイルを、中身を変えずに別名で残す。
+    fn keep_before_migration(&self) -> Result<(), StoreError> {
+        let from = self.path(FILE);
+        let to = self.path(BEFORE_MIGRATION);
+        fs::copy(&from, &to)
+            .map(|_| ())
+            .map_err(|source| StoreError::Io { path: to, source })
     }
 
     /// バックアップの内容を設定として置き直す。壊れていた設定は別名で残す。
@@ -120,7 +137,7 @@ impl Store {
         config.validate()?;
         // いまの設定が読めるものなら、バックアップへ写してから置き換える。
         let current = self.path(FILE);
-        if let Ok(Some(previous)) = read_valid(&current) {
+        if let Ok(Some((previous, _))) = read_valid(&current) {
             self.write_replacing(BACKUP, BACKUP_TEMP, &previous)?;
         }
         self.write_replacing(FILE, TEMP, config)
@@ -152,15 +169,17 @@ impl Store {
 }
 
 /// 読んで検査する。ファイルがなければ `Ok(None)`。読めない・壊れている・検査に通らないときは理由。
-fn read_valid(path: &Path) -> Result<Option<ConfigFile>, String> {
+/// 読んで検査する。古い形だったら、いまの形にして `true` を添える。
+fn read_valid(path: &Path) -> Result<Option<(ConfigFile, bool)>, String> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
-    let config: ConfigFile = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let mut config: ConfigFile = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let migrated = config.migrate();
     config.validate().map_err(|error| error.to_string())?;
-    Ok(Some(config))
+    Ok(Some((config, migrated)))
 }
 
 #[cfg(unix)]
@@ -231,6 +250,8 @@ mod tests {
             host: "live.example.com".to_owned(),
             port: 1935,
             app: "app".to_owned(),
+            credential: crate::model::CredentialMode::Saved,
+            service: None,
         });
         config
     }
@@ -255,7 +276,10 @@ mod tests {
         let loaded = store.load().unwrap().unwrap();
         assert_eq!(loaded.config, second);
         assert!(!loaded.recovered_from_backup);
-        assert_eq!(read_valid(&store.path(BACKUP)).unwrap().unwrap(), first);
+        assert_eq!(
+            read_valid(&store.path(BACKUP)).unwrap().unwrap(),
+            (first, false)
+        );
         assert!(!store.path(TEMP).exists());
         assert!(!store.path(BACKUP_TEMP).exists());
     }
@@ -278,6 +302,39 @@ mod tests {
         );
         // 次に読んだときは、ふつうに読める。
         assert!(!store.load().unwrap().unwrap().recovered_from_backup);
+    }
+
+    #[test]
+    fn a_version_1_file_is_upgraded_and_the_original_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut old = serde_json::to_value(with_destination("あおぞら動画")).unwrap();
+        old["version"] = 1.into();
+        for added in ["start_mode", "sets"] {
+            old.as_object_mut().unwrap().remove(added);
+        }
+        old["destinations"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("credential");
+        let original = serde_json::to_string_pretty(&old).unwrap();
+        fs::write(store.path(FILE), &original).unwrap();
+
+        let loaded = store.load().unwrap().unwrap();
+        assert!(!loaded.recovered_from_backup);
+        assert_eq!(loaded.config.version, crate::model::CURRENT_VERSION);
+        assert_eq!(loaded.config.start_mode, crate::model::StartMode::Auto);
+        assert_eq!(loaded.config.destinations[0].name, "あおぞら動画");
+        // 元のファイルは、中身を変えずに残す。
+        assert_eq!(
+            fs::read_to_string(store.path(BEFORE_MIGRATION)).unwrap(),
+            original
+        );
+        // 置き直したファイルは、もう新しい形。
+        assert_eq!(
+            read_valid(&store.path(FILE)).unwrap().unwrap(),
+            (loaded.config, false)
+        );
     }
 
     #[test]

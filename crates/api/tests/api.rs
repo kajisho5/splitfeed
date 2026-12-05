@@ -87,6 +87,9 @@ impl App {
         if store.load().unwrap().is_none() {
             let mut config = splitfeed_config::ConfigFile::default();
             config.ingest.addr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+            // ここのテストの多くは「OBS が送り始めたらすぐ送る」動きを前提にしている。
+            // 「押すまで送らない」動きは、専用のテストで切り替えて確かめる。
+            config.start_mode = splitfeed_config::StartMode::Auto;
             store.save(&config).unwrap();
         }
         let tls = splitfeed_core::tls::client_config(rustls::RootCertStore::empty());
@@ -831,4 +834,346 @@ async fn oversized_and_malformed_bodies_are_refused() {
         serde_json::json!([])
     );
     app.stop().await;
+}
+
+/// 「押すまで送らない」始め方、配信セット、配信のたびに変わるキー、配信前チェックを通しで確かめる。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manual_start_sets_one_time_keys_and_checks() {
+    const ONE_TIME_KEY: &str = "one-time-2f9c41d7-never-stored";
+    let app = App::start().await;
+    let login = app.login().await;
+    let main = FakeDestination::start().await;
+    let late = FakeDestination::start().await;
+
+    // ひな形：接続先を持つのは、公式の資料で確かめられたものだけ。
+    let services = app.get(&login, "/api/services").await.json();
+    let twitch = services
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|service| service["id"] == "twitch")
+        .expect("twitch is listed");
+    assert_eq!(twitch["endpoint"]["scheme"], "rtmps");
+    assert_eq!(twitch["keyframe_recommended_ms"], 2000);
+    assert!(
+        services
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|service| !service["endpoint"].is_null())
+            .count()
+            == 1
+    );
+
+    // 始め方を「押すまで送らない」にする。
+    let reply = app
+        .call(&login, "PUT", "/api/settings", r#"{"start_mode":"manual"}"#)
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    let reply = app
+        .call(&login, "PUT", "/api/settings", r#"{"start_mode":"later"}"#)
+        .await;
+    assert_eq!(reply.status, 422, "{}", reply.body);
+
+    let body = |name: &str, port: u16, extra: serde_json::Value| {
+        let mut value = serde_json::json!({
+            "name": name,
+            "enabled": true,
+            "input": "landscape",
+            "url": format!("rtmp://127.0.0.1:{port}/app"),
+        });
+        for (key, item) in extra.as_object().unwrap() {
+            value[key] = item.clone();
+        }
+        value.to_string()
+    };
+    let created = app
+        .call(
+            &login,
+            "POST",
+            "/api/destinations",
+            &body(
+                "あおぞら動画 メイン",
+                main.port(),
+                serde_json::json!({ "stream_key": DESTINATION_KEY, "service": "twitch" }),
+            ),
+        )
+        .await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let main_id = created.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(created.json()["service"], "twitch");
+
+    // 知らないひな形は断る。
+    let unknown = app
+        .call(
+            &login,
+            "POST",
+            "/api/destinations",
+            &body(
+                "みなと配信",
+                late.port(),
+                serde_json::json!({ "stream_key": DESTINATION_KEY, "service": "nope" }),
+            ),
+        )
+        .await;
+    assert_eq!(unknown.status, 422, "{}", unknown.body);
+    assert_eq!(unknown.error(), "service_unknown");
+
+    // 「配信のたびに入れる」配信先は、キーなしで作る。キーを付けて送ってきたら断る（保存しない決まり）。
+    let refused = app
+        .call(
+            &login,
+            "POST",
+            "/api/destinations",
+            &body(
+                "ひかりライブ",
+                late.port(),
+                serde_json::json!({ "stream_key": ONE_TIME_KEY, "credential": "each_time" }),
+            ),
+        )
+        .await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    assert_eq!(refused.error(), "key_not_saved");
+    let created = app
+        .call(
+            &login,
+            "POST",
+            "/api/destinations",
+            &body(
+                "ひかりライブ",
+                late.port(),
+                serde_json::json!({ "credential": "each_time" }),
+            ),
+        )
+        .await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let late_id = created.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(created.json()["has_key"], false);
+    assert_eq!(created.json()["credential"], "each_time");
+
+    let state_of = |state: &serde_json::Value, id: &str| {
+        state["destinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|destination| destination["id"] == id)
+            .map(|destination| destination["state"].as_str().unwrap().to_owned())
+            .unwrap_or_default()
+    };
+    let wait_state = async |id: &str, wanted: &str| {
+        eventually(&format!("{id} to be {wanted}"), async || {
+            state_of(&app.get(&login, "/api/state").await.json(), id) == wanted
+        })
+        .await;
+    };
+
+    // OBS の代わりの送り手。キーフレームは4秒ごと。
+    let key_reply = app
+        .call(
+            &login,
+            "POST",
+            "/api/ingest/key",
+            r#"{"input":"landscape"}"#,
+        )
+        .await;
+    let input_key = key_reply.json()["key"].as_str().unwrap().to_owned();
+    let mut source = Publisher::connect(app.ingest, "live", &input_key)
+        .await
+        .expect("publisher accepted");
+    source.preamble().await.unwrap();
+    for second in [0u32, 4, 8] {
+        source.video(second * 1000, true, 400).await.unwrap();
+        source.video(second * 1000 + 33, false, 200).await.unwrap();
+    }
+
+    // 受けているが、どこにも送っていない。
+    wait_state(&main_id, "held").await;
+    wait_state(&late_id, "needs_key").await;
+    assert_eq!(main.connection_count(), 0);
+    assert_eq!(late.connection_count(), 0);
+
+    // 配信前チェック：Twitch の目安（2秒）に対して4秒なので、注意が出る。
+    eventually("the keyframe warning", async || {
+        let state = app.get(&login, "/api/state").await.json();
+        state["checks"][0]["warnings"]
+            .as_array()
+            .is_some_and(|warnings| {
+                warnings.iter().any(|warning| {
+                    warning["kind"] == "keyframe_interval"
+                        && warning["destination"] == main_id.as_str()
+                        && warning["measured"] == 4000
+                        && warning["limit"] == 2000
+                })
+            })
+    })
+    .await;
+    let state = app.get(&login, "/api/state").await.json();
+    assert_eq!(state["checks"][0]["input"], "landscape");
+    assert_eq!(state["broadcast"]["start_mode"], "manual");
+    assert_eq!(state["broadcast"]["destinations"][0]["target"], true);
+    assert_eq!(
+        state["broadcast"]["destinations"][1]["credential"],
+        "each_time"
+    );
+
+    // 配信を開始：キーのある配信先だけ始まり、キー待ちは待ったまま。
+    let reply = app.call(&login, "POST", "/api/broadcast/start", "").await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    wait_state(&main_id, "live").await;
+    assert_eq!(
+        state_of(&app.get(&login, "/api/state").await.json(), &late_id),
+        "needs_key"
+    );
+
+    // キー待ちの配信先を、後から始める。
+    let start = format!("/api/destinations/{late_id}/start");
+    let reply = app.call(&login, "POST", &start, "{}").await;
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.error(), "key_required");
+    let reply = app
+        .call(
+            &login,
+            "POST",
+            &format!("/api/destinations/{main_id}/start"),
+            &serde_json::json!({ "stream_key": ONE_TIME_KEY }).to_string(),
+        )
+        .await;
+    assert_eq!(reply.error(), "key_not_saved");
+    let reply = app
+        .call(
+            &login,
+            "POST",
+            &start,
+            &serde_json::json!({ "stream_key": ONE_TIME_KEY }).to_string(),
+        )
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    assert!(!reply.body.contains(ONE_TIME_KEY));
+    wait_state(&late_id, "live").await;
+    source.video(12_000, true, 400).await.unwrap();
+    late.wait_for(
+        "the late destination to get media",
+        Duration::from_secs(20),
+        |s| s.len() == 1 && s[0].messages.len() > 3,
+    )
+    .await;
+    assert_eq!(late.sessions()[0].key, ONE_TIME_KEY);
+
+    // その場だけのキーは、どこにも出ないし、どこにも保存されない。
+    for path in ["/api/state", "/api/destinations", "/api/diagnostics"] {
+        let reply = app.get(&login, path).await;
+        assert!(!reply.body.contains(ONE_TIME_KEY), "{path}");
+    }
+    let export = app
+        .call(&login, "POST", "/api/diagnostics/export", "")
+        .await;
+    assert_eq!(export.status, 200);
+    assert!(!export.body.contains(ONE_TIME_KEY));
+    for entry in std::fs::read_dir(app.dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            assert!(!text.contains(ONE_TIME_KEY), "{}", path.display());
+        }
+    }
+    assert_eq!(
+        app.secrets
+            .get(&secrets::destination_key_name(&late_id))
+            .unwrap(),
+        None
+    );
+
+    // 送っている最中は、始め方も使うセットも変えられない。セットを作るだけならできる。
+    let reply = app
+        .call(&login, "PUT", "/api/settings", r#"{"start_mode":"auto"}"#)
+        .await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert_eq!(reply.error(), "broadcast_active");
+    let set_body = |name: &str, destinations: &[&str]| {
+        serde_json::json!({ "name": name, "destinations": destinations }).to_string()
+    };
+    for (body, code) in [
+        (set_body("", &[&main_id]), "name_invalid"),
+        (set_body("から", &[]), "set_empty"),
+        (set_body("ない", &["d-nothere"]), "set_invalid"),
+    ] {
+        let reply = app.call(&login, "POST", "/api/sets", &body).await;
+        assert_eq!(reply.status, 422, "{}", reply.body);
+        assert_eq!(reply.error(), code);
+    }
+    let reply = app
+        .call(
+            &login,
+            "POST",
+            "/api/sets",
+            &set_body("メインだけ", &[&main_id]),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let set_id = reply.json()["id"].as_str().unwrap().to_owned();
+    let activate = serde_json::json!({ "id": set_id }).to_string();
+    // 「押すまで送らない」では、使うセットを変えても送り方の決まりは変わらないので、切らずに済む。
+    let reply = app
+        .call(&login, "POST", "/api/sets/active", &activate)
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(
+        state_of(&app.get(&login, "/api/state").await.json(), &main_id),
+        "live"
+    );
+    let reply = app
+        .call(&login, "POST", "/api/sets/active", r#"{"id":"s-nothere"}"#)
+        .await;
+    assert_eq!(reply.status, 404, "{}", reply.body);
+
+    // 配信を終了：開始待ちに戻る。入力は切れない。キーは忘れるので、またキー待ち。
+    let reply = app.call(&login, "POST", "/api/broadcast/stop", "").await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    wait_state(&main_id, "held").await;
+    wait_state(&late_id, "needs_key").await;
+    let state = app.get(&login, "/api/state").await.json();
+    assert_eq!(state["inputs"][0]["state"], "publishing");
+    assert_eq!(state["broadcast"]["active_set"], set_id.as_str());
+    assert_eq!(state["broadcast"]["destinations"][0]["target"], true);
+    assert_eq!(state["broadcast"]["destinations"][1]["target"], false);
+
+    // もう一度開始：使うセットに入っている配信先だけ始まる。
+    let reply = app.call(&login, "POST", "/api/broadcast/start", "").await;
+    assert_eq!(reply.status, 202);
+    wait_state(&main_id, "live").await;
+    assert_eq!(late.connection_count(), 1, "not in the set, so not started");
+    app.call(&login, "POST", "/api/broadcast/stop", "").await;
+    wait_state(&main_id, "held").await;
+
+    // セットにただ1つ残っている配信先は消せない（空のセットを作らない）。セットを消せば消せる。
+    let reply = app
+        .call(
+            &login,
+            "DELETE",
+            &format!("/api/destinations/{main_id}"),
+            "",
+        )
+        .await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert_eq!(reply.error(), "last_in_set");
+    let reply = app
+        .call(&login, "DELETE", &format!("/api/sets/{set_id}"), "")
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    let state = app.get(&login, "/api/state").await.json();
+    assert!(state["broadcast"]["active_set"].is_null());
+    assert_eq!(state["broadcast"]["sets"], serde_json::json!([]));
+
+    // 「自動で開始」に戻すと、押さなくても送り始める（キー待ちは待ったまま）。
+    let reply = app
+        .call(&login, "PUT", "/api/settings", r#"{"start_mode":"auto"}"#)
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    wait_state(&main_id, "live").await;
+    wait_state(&late_id, "needs_key").await;
+
+    source.unpublish().await.unwrap();
+    app.stop().await;
+    main.stop().await;
+    late.stop().await;
 }

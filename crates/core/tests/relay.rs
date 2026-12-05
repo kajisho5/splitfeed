@@ -1332,7 +1332,10 @@ async fn per_session_key_is_used_once_and_never_shown() {
     assert_eq!(config.validate(), Ok(()));
     let harness = Harness::start(
         fast_limits(),
-        vec![config, destination("fixed", other.port(), InputId::Landscape)],
+        vec![
+            config,
+            destination("fixed", other.port(), InputId::Landscape),
+        ],
     )
     .await;
     let mut source = publisher(&harness, KEY_LANDSCAPE).await;
@@ -1354,7 +1357,10 @@ async fn per_session_key_is_used_once_and_never_shown() {
     assert_eq!(harness.dest("late").state, "needs_key");
     assert_eq!(fake.connection_count(), 0);
 
-    harness.relay.send(start_of("late", Some(ONE_TIME))).unwrap();
+    harness
+        .relay
+        .send(start_of("late", Some(ONE_TIME)))
+        .unwrap();
     harness.wait_dest("late", "live").await;
     source
         .frames(35, 30, 10, 1000, Some(Duration::from_millis(2)))
@@ -1415,5 +1421,83 @@ async fn keyframe_interval_is_measured_from_timestamps() {
         None,
         "forgotten when the input ends"
     );
+    harness.relay.shutdown().await;
+}
+
+/// 配信のたびに変わるキーを断られたら要確認になり、新しいキーを入れればつながる。
+/// 止めれば、要確認からでも開始待ち（キー待ち）に戻る。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rejected_per_session_key_can_be_replaced_or_given_up() {
+    let fake = FakeDestination::start().await;
+    fake.set_reject_publish(true);
+    let config = splitfeed_core::DestinationConfig {
+        stream_key: Secret::new(""),
+        key_per_session: true,
+        ..destination("d", fake.port(), InputId::Landscape)
+    };
+    let harness = Harness::start(fast_limits(), vec![config]).await;
+    let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+    source.preamble().await.unwrap();
+    harness.wait_dest("d", "needs_key").await;
+
+    harness
+        .relay
+        .send(start_of("d", Some("wrong-key")))
+        .unwrap();
+    harness.wait_dest("d", "needs_attention").await;
+    assert_eq!(harness.dest("d").reason, Some(ReasonCode::AuthRejected));
+
+    harness
+        .relay
+        .send(Command::StopDestinations(vec!["d".to_owned()]))
+        .unwrap();
+    harness.wait_dest("d", "needs_key").await;
+
+    harness
+        .relay
+        .send(start_of("d", Some("wrong-key")))
+        .unwrap();
+    harness.wait_dest("d", "needs_attention").await;
+    fake.set_reject_publish(false);
+    harness
+        .relay
+        .send(start_of("d", Some("right-key")))
+        .unwrap();
+    harness.wait_dest("d", "live").await;
+    source.frames(0, 20, 10, 500, None).await.unwrap();
+    fake.wait_for("media with the new key", PATIENCE, |s| {
+        s.last()
+            .is_some_and(|s| s.key == "right-key" && s.messages.len() > 3)
+    })
+    .await;
+
+    source.unpublish().await.unwrap();
+    harness.relay.shutdown().await;
+    fake.stop().await;
+}
+
+/// まとめて置き換える命令は、1つでも正しくなければ1つも届かない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upserting_many_is_all_or_nothing() {
+    let harness = Harness::start(fast_limits(), vec![]).await;
+    let good = destination("a", free_port(), InputId::Landscape);
+    let mut bad = destination("b", free_port(), InputId::Landscape);
+    bad.host = String::new();
+    assert!(
+        harness
+            .relay
+            .send(Command::UpsertDestinations(vec![good.clone(), bad]))
+            .is_err()
+    );
+    harness
+        .relay
+        .send(Command::UpsertDestinations(vec![
+            good,
+            destination("c", free_port(), InputId::Portrait),
+        ]))
+        .unwrap();
+    harness.wait_dest("a", "idle").await;
+    harness.wait_dest("c", "idle").await;
+    assert_eq!(harness.relay.snapshot_now().destinations.len(), 2);
     harness.relay.shutdown().await;
 }
