@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use splitfeed_api::{AppState, Assets, Auth, Service, boot};
+use splitfeed_api::{AppState, Assets, Auth, Loaded, Service, boot};
 use splitfeed_config::secrets::{self, SecretStore};
 use splitfeed_config::{MemorySecrets, Store};
 use splitfeed_core::{Command, Relay};
@@ -99,10 +99,13 @@ impl App {
             Arc::clone(&relay),
             store,
             Box::new(Shared(Arc::clone(&secrets))),
-            started.config,
-            started.keyless,
-            started.notices,
+            Loaded {
+                config: started.config,
+                keyless: started.keyless,
+                notices: started.notices,
+            },
             None,
+            tokio::sync::watch::channel(None).1,
         ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

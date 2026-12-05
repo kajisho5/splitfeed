@@ -18,4 +18,4 @@ pub mod service;
 pub use assets::Assets;
 pub use auth::Auth;
 pub use routes::{AppState, router, serve};
-pub use service::{Boot, BootError, Notice, Service, boot};
+pub use service::{Boot, BootError, Loaded, Notice, Service, boot};

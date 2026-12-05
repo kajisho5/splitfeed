@@ -128,6 +128,7 @@ const ja = {
 
   'notice.recovered_from_backup': '設定が壊れていたため、1つ前の設定に戻しました。配信先を確かめてください。',
   'notice.secrets_not_persistent': 'このOSではキーを保存できません。アプリを閉じると、キーは消えます。',
+  'notice.log_unavailable': '記録ファイルを用意できませんでした。中継は動きますが、記録は残りません。',
   'notice.no_trusted_roots': 'このPCから信頼できる認証局を読めませんでした。rtmps:// の配信先にはつながりません。',
 
   'access.checking': '読み込んでいます',
@@ -192,6 +193,8 @@ const ja = {
   'diag.none': '出来事はまだありません。',
   'diag.version': 'バージョン {version}（{os} / {arch}）',
   'diag.reload': '読み直す',
+  'diag.process': 'このアプリの使用量：メモリ {memory} MiB、CPU {cpu}%（1コアを使い切ると100）',
+  'diag.logs': '記録は、データの置き場の logs フォルダに最長7日・合計100 MiB まで残ります。',
 
   'error.unreachable': 'アプリに届きませんでした。',
   'error.relay_busy': 'いま受け付けられませんでした。もう一度試してください。',
@@ -320,6 +323,7 @@ const en: Record<Key, string> = {
 
   'notice.recovered_from_backup': 'The settings file was damaged, so the previous settings were restored. Check your destinations.',
   'notice.secrets_not_persistent': 'Keys cannot be saved on this OS. They are lost when the app closes.',
+  'notice.log_unavailable': 'The log folder could not be prepared. The relay works, but nothing is logged.',
   'notice.no_trusted_roots': 'No trusted certificate authorities could be read from this PC. rtmps:// destinations cannot connect.',
 
   'access.checking': 'Loading',
@@ -384,6 +388,8 @@ const en: Record<Key, string> = {
   'diag.none': 'No events yet.',
   'diag.version': 'Version {version} ({os} / {arch})',
   'diag.reload': 'Reload',
+  'diag.process': 'This app is using {memory} MiB of memory and {cpu}% CPU (100 is one full core)',
+  'diag.logs': 'Logs are kept in the logs folder of the data folder, for up to 7 days and 100 MiB in total.',
 
   'error.unreachable': 'Could not reach the app.',
   'error.relay_busy': 'It could not be accepted right now. Try again.',

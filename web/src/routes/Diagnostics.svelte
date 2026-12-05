@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiFailure, api } from '../lib/api';
-  import { timeOfDay } from '../lib/format';
+  import { mib, timeOfDay } from '../lib/format';
   import { errorText, t } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
   import type { Diagnostics } from '../lib/types';
@@ -66,6 +66,13 @@
   {#if data}
     <p class="sub version">
       {t('diag.version', { version: data.app_version, os: data.os, arch: data.arch })}
+      {#if data.process}
+        <br />{t('diag.process', {
+          memory: mib(data.process.memory_bytes),
+          cpu: data.process.cpu_percent.toFixed(1),
+        })}
+      {/if}
+      <br />{t('diag.logs')}
     </p>
     {#if events.length === 0}
       <p class="sub">{t('diag.none')}</p>

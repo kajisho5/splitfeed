@@ -12,6 +12,7 @@ publish.workspace = true
 splitfeed-core.workspace = true
 splitfeed-config.workspace = true
 splitfeed-api.workspace = true
+splitfeed-observe.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "io-std", "io-util", "macros"] }
 tokio-util.workspace = true
 rustls.workspace = true

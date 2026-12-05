@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use splitfeed_api::auth::BOOTSTRAP_TTL;
-use splitfeed_api::{AppState, Auth, BootError, Notice, Service, boot, canary};
+use splitfeed_api::{AppState, Auth, BootError, Loaded, Notice, Service, boot, canary};
 use splitfeed_config::secrets::{SecretStore, platform_store};
 use splitfeed_config::{MemorySecrets, SecretError, Store, StoreError};
 use splitfeed_core::{Command, CommandError, ConfigError, Relay};
+use splitfeed_observe::{LogConfig, LogWriter, recorder};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
@@ -100,6 +101,8 @@ pub struct Engine {
     auth: Arc<Auth>,
     cancel: CancellationToken,
     server: JoinHandle<io::Result<()>>,
+    /// 記録を書く仕事。記録ファイルを用意できなかったときは無い。
+    recording: Option<JoinHandle<()>>,
     admin: SocketAddr,
     ingest: SocketAddr,
     data_dir: PathBuf,
@@ -125,6 +128,15 @@ impl Engine {
         if trusted == 0 {
             started.notices.push(Notice::NoTrustedRoots);
         }
+        // 記録ファイル。用意できなくても中継は始める（画面に知らせる）。
+        let log = match LogWriter::open(LogConfig::new(data_dir.join("logs"))) {
+            Ok(writer) => Some(writer),
+            Err(error) => {
+                eprintln!("splitfeed: the log folder could not be prepared: {error}");
+                started.notices.push(Notice::LogUnavailable);
+                None
+            }
+        };
         let admin = started.config.admin_addr;
         let ingest = started.relay_config.ingest_addr;
 
@@ -157,14 +169,18 @@ impl Engine {
             .map_err(StartError::Command)?;
         let relay = Arc::new(relay);
 
+        let (usage, process) = tokio::sync::watch::channel(None);
         let service = Arc::new(Service::new(
             Arc::clone(&relay),
             store,
             secrets,
-            started.config,
-            started.keyless,
-            started.notices,
+            Loaded {
+                config: started.config,
+                keyless: started.keyless,
+                notices: started.notices,
+            },
             canary::default_path(),
+            process,
         ));
         let auth = Arc::new(Auth::default());
         let cancel = CancellationToken::new();
@@ -181,6 +197,15 @@ impl Engine {
             }),
         };
         api.spawn(service.watch_pc_check(cancel.clone()));
+        let recording = log.map(|writer| {
+            api.spawn(recorder::run(
+                Arc::clone(&relay),
+                writer,
+                env!("CARGO_PKG_VERSION"),
+                usage,
+                cancel.clone(),
+            ))
+        });
         let server = api.spawn(splitfeed_api::serve(listener, state, cancel.clone()));
 
         Ok(Engine {
@@ -190,6 +215,7 @@ impl Engine {
             auth,
             cancel,
             server,
+            recording,
             admin,
             ingest,
             data_dir: data_dir.to_owned(),
@@ -236,6 +262,12 @@ impl Engine {
             Ok(Ok(())) => {}
             Ok(Err(error)) => eprintln!("splitfeed: the dashboard server failed: {error}"),
             Err(error) => eprintln!("splitfeed: the dashboard server stopped abnormally: {error}"),
+        }
+        // 記録の最後の行（止まったこと）を書き終えるのを待つ。
+        if let Some(recording) = self.recording
+            && let Err(error) = self.api.block_on(recording)
+        {
+            eprintln!("splitfeed: the log writer stopped abnormally: {error}");
         }
         self.api.shutdown_timeout(API_STOP_TIMEOUT);
         let _ = handoff::remove(&self.data_dir);

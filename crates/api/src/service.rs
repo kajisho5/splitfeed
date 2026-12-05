@@ -17,6 +17,7 @@ use splitfeed_core::{
     Command, CommandError, DestinationConfig, InputConfig, InputId, Relay, RelayConfig, Secret,
     Snapshot,
 };
+use splitfeed_observe::ProcessUsage;
 use thiserror::Error;
 use time::OffsetDateTime;
 use tokio::sync::watch;
@@ -38,6 +39,8 @@ pub enum Notice {
     SecretsNotPersistent,
     /// このPCから信頼できる認証局を1つも読めなかった。rtmps:// の配信先にはつながらない。
     NoTrustedRoots,
+    /// 記録ファイルを用意できなかった。中継は動くが、記録は残らない。
+    LogUnavailable,
 }
 
 #[derive(Debug, Error)]
@@ -256,6 +259,8 @@ pub struct Diagnostics {
     pub os: &'static str,
     pub arch: &'static str,
     pub secrets_persistent: bool,
+    /// このプロセスのメモリと CPU の使用量。まだ測っていない、または測れないOSでは `null`。
+    pub process: Option<ProcessUsage>,
     pub events: Vec<Event>,
 }
 
@@ -281,6 +286,15 @@ pub struct Service {
     notices: Vec<Notice>,
     pc_check: watch::Sender<PcCheck>,
     canary_path: Option<PathBuf>,
+    process: watch::Receiver<Option<ProcessUsage>>,
+}
+
+/// 起動のときに読んだもののうち、窓口が引き継ぐ分（[`Boot`] から作る）。
+pub struct Loaded {
+    pub config: ConfigFile,
+    /// キーが保存されていない配信先の ID。
+    pub keyless: Vec<String>,
+    pub notices: Vec<Notice>,
 }
 
 impl Service {
@@ -288,11 +302,15 @@ impl Service {
         relay: Arc<Relay>,
         store: Store,
         secrets: Box<dyn SecretStore>,
-        config: ConfigFile,
-        keyless: Vec<String>,
-        notices: Vec<Notice>,
+        loaded: Loaded,
         canary_path: Option<PathBuf>,
+        process: watch::Receiver<Option<ProcessUsage>>,
     ) -> Self {
+        let Loaded {
+            config,
+            keyless,
+            notices,
+        } = loaded;
         let (pc_check, _) = watch::channel(PcCheck::Absent);
         Self {
             relay,
@@ -303,6 +321,7 @@ impl Service {
             notices,
             pc_check,
             canary_path,
+            process,
         }
     }
 
@@ -662,6 +681,7 @@ impl Service {
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             secrets_persistent: self.secrets.persistent(),
+            process: *self.process.borrow(),
             events: self.relay.events(),
         }
     }

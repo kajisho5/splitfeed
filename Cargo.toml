@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rtmp", "crates/core", "crates/config", "crates/api", "crates/app", "crates/translate", "testkit"]
+members = ["crates/rtmp", "crates/core", "crates/config", "crates/api", "crates/app", "crates/translate", "crates/observe", "testkit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,6 +30,7 @@ splitfeed-rtmp = { path = "crates/rtmp" }
 splitfeed-core = { path = "crates/core" }
 splitfeed-config = { path = "crates/config" }
 splitfeed-api = { path = "crates/api" }
+splitfeed-observe = { path = "crates/observe" }
 splitfeed-testkit = { path = "testkit" }
 
 [workspace.lints.rust]

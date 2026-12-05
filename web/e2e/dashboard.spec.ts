@@ -18,6 +18,8 @@ let ffmpeg: ChildProcess | null = null;
 let page: Page;
 /// 画面に入れたキー。どこにも出てこないことを確かめるのに使う。
 const DESTINATION_KEY = 'sk-e2e-0123456789-destination-secret';
+/// 作り直した入力キー。記録に出ていないことを確かめるのに使う。
+let inputKey = '';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -35,6 +37,13 @@ test.afterAll(async () => {
   await good?.stop();
   await refusing?.stop();
 });
+
+/// フォルダの中のファイルすべて（下のフォルダも）。
+function filesUnder(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? filesUnder(join(dir, entry.name)) : [join(dir, entry.name)],
+  );
+}
 
 async function shot(name: string) {
   if (!SHOTS) return;
@@ -118,9 +127,8 @@ test('配信先を足すと一覧に並び、キーは二度と出てこない',
   // 応答にも、設定ファイルにも、置き場のどのファイルにも無い。
   const list = await page.request.get(`${app.origin}/api/destinations`);
   expect(await list.text()).not.toContain(DESTINATION_KEY);
-  for (const name of readdirSync(app.dataDir)) {
-    const path = join(app.dataDir, name);
-    expect(readFileSync(path, 'utf8'), name).not.toContain(DESTINATION_KEY);
+  for (const path of filesUnder(app.dataDir)) {
+    expect(readFileSync(path, 'utf8'), path).not.toContain(DESTINATION_KEY);
   }
 });
 
@@ -147,6 +155,7 @@ test('入力のキーを作り直すと1回だけ受け取れて、配信する�
   await page.getByRole('button', { name: '表示する' }).click();
   const key = (await shown.textContent()) ?? '';
   expect(key).toMatch(/^[A-Za-z0-9_-]{30,}$/);
+  inputKey = key;
 
   ffmpeg = publish(app.ingest, key);
 
@@ -255,4 +264,18 @@ test('配信先を削除できる', async () => {
   await page.getByRole('button', { name: '削除する' }).click();
   await expect(page.locator('li .name', { hasText: 'あおぞら動画' })).toBeVisible();
   await expect(page.locator('li .name', { hasText: 'ひかりライブ' })).toHaveCount(0);
+});
+
+test('記録ファイルに出来事が残り、キーも入力キーも入っていない', async () => {
+  // 記録は1秒ごとに書かれる。直前の操作が書かれるのを待つ。
+  const logs = () => filesUnder(join(app.dataDir, 'logs')).map((path) => readFileSync(path, 'utf8')).join('');
+  await expect.poll(logs).toContain('"code":"relay_stopped"');
+  const text = logs();
+  const lines = text.trim().split('\n').map((line) => JSON.parse(line) as { kind: string; at: string });
+  expect(lines[0]?.kind).toBe('started');
+  expect(lines.some((line) => line.kind === 'event')).toBe(true);
+  for (const line of lines) expect(line.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  expect(text).not.toContain(DESTINATION_KEY);
+  expect(text).not.toContain(inputKey);
+  expect(text).not.toMatch(/splitfeed_session|csrf/);
 });

@@ -76,7 +76,7 @@ export type PcCheck =
   | { status: 'alert'; count: number; first: FindingText | null }
   | { status: 'unknown'; why: 'not_judged' | 'format' | 'broken' | 'unreadable' | 'old' | 'ahead' };
 
-export type Notice = 'recovered_from_backup' | 'secrets_not_persistent' | 'no_trusted_roots';
+export type Notice = 'recovered_from_backup' | 'secrets_not_persistent' | 'no_trusted_roots' | 'log_unavailable';
 
 export interface StateView {
   at_unix_ms: number;
@@ -138,5 +138,6 @@ export interface Diagnostics {
   os: string;
   arch: string;
   secrets_persistent: boolean;
+  process: { memory_bytes: number; cpu_percent: number } | null;
   events: RelayEvent[];
 }

@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 splitfeed-core.workspace = true
 splitfeed-config.workspace = true
+splitfeed-observe.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "time", "rt", "macros"] }
 tokio-stream.workspace = true
