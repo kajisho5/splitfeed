@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # 配る物に同梱する「ライセンス一覧」を1つのテキストにまとめる。
 # 使い方: packaging/licenses.sh <出力ファイル>
-# 要るもの: cargo-about（cargo install cargo-about --version 0.9.3 --locked）、web/node_modules
+# 要るもの: web/node_modules。cargo-about は、無ければここで入れる。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$1"
 mkdir -p "$(dirname "$out")"
 cd "$root"
+ABOUT_VERSION=0.9.3
+if [ "$(cargo about --version 2>/dev/null)" != "cargo-about $ABOUT_VERSION" ]; then
+  cargo install cargo-about --version "$ABOUT_VERSION" --locked --features cli
+fi
 {
   echo "SPLITFEED"
   echo "================================================================================"
