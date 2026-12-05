@@ -8,7 +8,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use splitfeed_core::{Command, InputId, Limits, ReasonCode, Scheme, Secret};
+use splitfeed_core::{
+    Command, DestinationStart, InputId, Limits, ReasonCode, Scheme, Secret, StartPolicy,
+};
 use splitfeed_testkit::destination::FakeDestination;
 use splitfeed_testkit::publisher::{PublishError, Publisher};
 
@@ -1224,5 +1226,194 @@ async fn a_publisher_that_ends_in_steps_is_closed_gracefully() {
             .wait_input(InputId::Landscape, "waiting_reconnect")
             .await;
     }
+    harness.relay.shutdown().await;
+}
+
+fn held(id: &str, port: u16) -> splitfeed_core::DestinationConfig {
+    splitfeed_core::DestinationConfig {
+        start: StartPolicy::OnCommand,
+        ..destination(id, port, InputId::Landscape)
+    }
+}
+
+fn start_of(id: &str, key: Option<&str>) -> Command {
+    Command::StartDestinations(vec![DestinationStart {
+        id: id.to_owned(),
+        key: key.map(Secret::new),
+    }])
+}
+
+/// 開始待ちの配信先には、開始を命じるまで何も送らない（つなぎもしない）。
+/// 命じたら説明と設定のあと次のキーフレームから届き、止めたら開始待ちに戻る。
+/// 入力が終わったら、次の入力でもまた開始待ちから始まる。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_destination_sends_nothing_until_started_and_returns_when_stopped() {
+    let fake = FakeDestination::start().await;
+    let harness = Harness::start(fast_limits(), vec![held("d", fake.port())]).await;
+
+    // 入力が来る前の開始は予約にならない。
+    harness.relay.send(start_of("d", None)).unwrap();
+    harness.wait_event("destination_start_ignored").await;
+
+    let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+    harness.wait_dest("d", "held").await;
+    source.preamble().await.unwrap();
+    source
+        .frames(0, 25, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
+    assert_eq!(harness.dest("d").state, "held");
+    assert_eq!(fake.connection_count(), 0, "nothing is sent while held");
+    assert_eq!(harness.dest("d").queue_bytes, 0);
+    // 抱えているのは、途中から加わる配信先のために覚えておく説明と設定だけ。絵は1枚もためない。
+    harness
+        .eventually("no frame to be kept while held", || {
+            harness.relay.snapshot_now().memory.payload_bytes < 1000
+        })
+        .await;
+
+    harness.relay.send(start_of("d", None)).unwrap();
+    harness.wait_dest("d", "live").await;
+    source
+        .frames(25, 40, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
+
+    harness
+        .relay
+        .send(Command::StopDestinations(vec!["d".to_owned()]))
+        .unwrap();
+    harness.wait_dest("d", "held").await;
+    fake.wait_for("a clean end", PATIENCE, |s| {
+        s.len() == 1 && s[0].ended_cleanly && s[0].closed
+    })
+    .await;
+    assert_eq!(harness.input(InputId::Landscape).state, "publishing");
+
+    source
+        .frames(65, 10, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
+    let sent = source.unpublish().await.unwrap();
+    let received = fake.sessions()[0].messages.clone();
+    let start = assert_resumed(&received, &sent);
+    assert!(start > 3, "the past must not be sent");
+    assert!(
+        received.len() - 3 < sent.len() - start,
+        "nothing after the stop is sent"
+    );
+    assert_eq!(fake.connection_count(), 1);
+
+    // 次の入力でも、勝手には送り始めない。
+    harness.wait_dest("d", "idle").await;
+    let mut again = publisher(&harness, KEY_LANDSCAPE).await;
+    again.preamble().await.unwrap();
+    harness.wait_dest("d", "held").await;
+    again.frames(0, 10, 10, 1000, None).await.unwrap();
+    assert_eq!(fake.connection_count(), 1);
+    again.unpublish().await.unwrap();
+
+    harness.relay.shutdown().await;
+    fake.stop().await;
+}
+
+/// 配信のたびにキーが変わる配信先は、キーをもらうまで「キー待ち」。
+/// もらったキーで送り、止めたら忘れる。キーは状態の写しにも出来事にも出ない。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_session_key_is_used_once_and_never_shown() {
+    const ONE_TIME: &str = "one-time-key-7f3a91";
+    let fake = FakeDestination::start().await;
+    let other = FakeDestination::start().await;
+    let config = splitfeed_core::DestinationConfig {
+        stream_key: Secret::new(""),
+        key_per_session: true,
+        ..destination("late", fake.port(), InputId::Landscape)
+    };
+    assert_eq!(config.validate(), Ok(()));
+    let harness = Harness::start(
+        fast_limits(),
+        vec![config, destination("fixed", other.port(), InputId::Landscape)],
+    )
+    .await;
+    let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+    harness.wait_dest("late", "needs_key").await;
+    // キー待ちの配信先があっても、ほかは普通に始まる。
+    harness.wait_dest("fixed", "live").await;
+    source.preamble().await.unwrap();
+    source
+        .frames(0, 25, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
+
+    // キーなしの開始では進まない。
+    harness.relay.send(start_of("late", None)).unwrap();
+    source
+        .frames(25, 10, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
+    assert_eq!(harness.dest("late").state, "needs_key");
+    assert_eq!(fake.connection_count(), 0);
+
+    harness.relay.send(start_of("late", Some(ONE_TIME))).unwrap();
+    harness.wait_dest("late", "live").await;
+    source
+        .frames(35, 30, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
+    fake.wait_for("the session to carry media", PATIENCE, |s| {
+        s.len() == 1 && s[0].messages.len() > 3
+    })
+    .await;
+    assert_eq!(fake.sessions()[0].key, ONE_TIME);
+
+    harness
+        .relay
+        .send(Command::StopDestinations(vec!["late".to_owned()]))
+        .unwrap();
+    harness.wait_dest("late", "needs_key").await;
+    assert_eq!(harness.dest("fixed").state, "live");
+
+    let shown = format!(
+        "{:?}{:?}",
+        harness.relay.snapshot_now(),
+        harness.relay.events()
+    );
+    assert!(!shown.contains(ONE_TIME), "the key must never be shown");
+
+    source.unpublish().await.unwrap();
+    harness.relay.shutdown().await;
+    fake.stop().await;
+    other.stop().await;
+}
+
+/// キーフレームの間隔を、時刻から測って状態の写しに出す。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keyframe_interval_is_measured_from_timestamps() {
+    let harness = Harness::start(fast_limits(), vec![]).await;
+    let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+    source.preamble().await.unwrap();
+    assert_eq!(
+        harness.input(InputId::Landscape).keyframe_interval_max_ms,
+        None
+    );
+    // 2秒ごとに3回、そのあと4秒あけて1回。
+    for timestamp in [0u32, 2000, 4000, 6000, 10_000] {
+        source.video(timestamp, true, 200).await.unwrap();
+        source.video(timestamp + 33, false, 100).await.unwrap();
+    }
+    harness
+        .eventually("the keyframe interval to be measured", || {
+            let input = harness.input(InputId::Landscape);
+            input.keyframe_interval_min_ms == Some(2000)
+                && input.keyframe_interval_max_ms == Some(4000)
+        })
+        .await;
+    source.unpublish().await.unwrap();
+    harness.wait_input(InputId::Landscape, "idle").await;
+    assert_eq!(
+        harness.input(InputId::Landscape).keyframe_interval_max_ms,
+        None,
+        "forgotten when the input ends"
+    );
     harness.relay.shutdown().await;
 }

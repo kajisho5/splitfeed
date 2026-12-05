@@ -96,6 +96,15 @@ impl Scheme {
     }
 }
 
+/// 配信先へ送り始めるきっかけ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartPolicy {
+    /// 入力が始まったら、すぐ送り始める。
+    WithInput,
+    /// 入力が始まっても送らずに待ち、[`crate::Command::StartDestinations`] で送り始める。
+    OnCommand,
+}
+
 /// 配信先1件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DestinationConfig {
@@ -109,7 +118,12 @@ pub struct DestinationConfig {
     pub port: u16,
     /// 配信先のアプリ名（URL のホスト名のあとの部分）。
     pub app: String,
+    /// いつも同じキーを使う配信先のキー。`key_per_session` のときは使わない。
     pub stream_key: Secret,
+    pub start: StartPolicy,
+    /// 配信のたびにキーが変わる配信先。キーは [`crate::Command::StartDestinations`] で受け取り、
+    /// 入力が終わるか、配信を止めたら忘れる。
+    pub key_per_session: bool,
 }
 
 impl DestinationConfig {
@@ -128,7 +142,7 @@ impl DestinationConfig {
         if self.app.is_empty() {
             return Err(ConfigError::Destination("app is empty"));
         }
-        if self.stream_key.is_empty() {
+        if !self.key_per_session && self.stream_key.is_empty() {
             return Err(ConfigError::Destination("stream key is empty"));
         }
         Ok(())
@@ -385,6 +399,10 @@ pub enum DestinationState {
     Idle,
     /// 接続中。
     Connecting,
+    /// 開始待ち（入力はあるが、まだ送っていない）。
+    Held,
+    /// キー待ち（配信のたびに変わるキーが、まだ入っていない）。
+    NeedsKey,
     /// 配信中。
     Live,
     /// 再接続待ち。
@@ -403,6 +421,8 @@ impl DestinationState {
             DestinationState::Disabled => "disabled",
             DestinationState::Idle => "idle",
             DestinationState::Connecting => "connecting",
+            DestinationState::Held => "held",
+            DestinationState::NeedsKey => "needs_key",
             DestinationState::Live => "live",
             DestinationState::Backoff { .. } => "backoff",
             DestinationState::NeedsAttention { .. } => "needs_attention",
@@ -505,6 +525,8 @@ mod tests {
             port: 443,
             app: "live2".into(),
             stream_key: secret,
+            start: StartPolicy::WithInput,
+            key_per_session: false,
         };
         assert!(!format!("{dest:?}").contains("1234"));
         assert_eq!(dest.tc_url(), "rtmps://ingest.example.invalid:443/live2");

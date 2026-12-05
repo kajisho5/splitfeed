@@ -22,7 +22,9 @@ use tokio_util::sync::CancellationToken;
 use crate::backoff;
 use crate::fanout::{AttachError, Phase, Resync};
 use crate::media::MessageKind;
-use crate::model::{DestinationConfig, DestinationState, ReasonCode, Scheme};
+use crate::model::{
+    DestinationConfig, DestinationState, ReasonCode, Scheme, Secret, StartPolicy,
+};
 use crate::queue::{DestQueue, Overflow};
 use crate::relay::Ctx;
 use crate::session::{
@@ -56,6 +58,10 @@ pub(crate) struct DestShared {
     pub sent_bytes: AtomicU64,
     /// 要確認からの手動再試行の合図。
     pub retry: Notify,
+    /// 送ってよいかどうか。開始の命令で `true`、停止の命令と入力の終わりで決まりの値に戻る。
+    armed: watch::Sender<bool>,
+    /// 配信のたびに変わるキー。保存せず、ここにだけ置く。
+    session_key: Mutex<Option<Secret>>,
     status: Mutex<Status>,
 }
 
@@ -70,6 +76,8 @@ impl DestShared {
             queue,
             sent_bytes: AtomicU64::new(0),
             retry: Notify::new(),
+            armed: watch::Sender::new(false),
+            session_key: Mutex::new(None),
             status: Mutex::new(Status {
                 state: initial,
                 since: SystemTime::now(),
@@ -86,6 +94,39 @@ impl DestShared {
 
     fn update(&self, change: impl FnOnce(&mut Status)) {
         change(&mut self.status.lock().expect("status lock"));
+    }
+
+    /// 送り始めてよい、と知らせる。配信のたびに変わるキーは、ここで受け取る。
+    pub fn start(&self, key: Option<Secret>) {
+        if self.config.key_per_session
+            && let Some(key) = key
+            && !key.is_empty()
+        {
+            *self.session_key.lock().expect("session key lock") = Some(key);
+        }
+        self.armed.send_replace(true);
+    }
+
+    /// 送るのをやめる、と知らせる。配信のたびに変わるキーは忘れる。
+    pub fn stop(&self) {
+        self.session_key.lock().expect("session key lock").take();
+        self.armed.send_replace(false);
+    }
+
+    /// 入力が終わったときの状態に戻す。
+    fn reset(&self) {
+        self.session_key.lock().expect("session key lock").take();
+        self.armed
+            .send_replace(self.config.start == StartPolicy::WithInput);
+    }
+
+    /// いま使えるキー。配信のたびに変わる配信先で、まだ受け取っていなければ `None`。
+    fn key(&self) -> Option<Secret> {
+        if self.config.key_per_session {
+            self.session_key.lock().expect("session key lock").clone()
+        } else {
+            Some(self.config.stream_key.clone())
+        }
     }
 }
 
@@ -174,6 +215,8 @@ fn safe_code(raw: &str, key: &str) -> String {
 
 enum Next {
     WaitInput,
+    /// 送ってよいと言われるまで（とキーがそろうまで）待つ。
+    Gate,
     Connect,
     Backoff(Failure),
     Attention(Failure),
@@ -184,6 +227,8 @@ enum Next {
 enum LiveEnd {
     Cancelled,
     InputEnded,
+    /// 送るのをやめるよう言われた。
+    Stopped,
     Failed(Failure),
 }
 
@@ -192,6 +237,8 @@ struct Worker {
     shared: Arc<DestShared>,
     cancel: CancellationToken,
     attempt: u32,
+    /// いまの接続で使っているキー。
+    key: Secret,
 }
 
 pub(crate) async fn run(
@@ -205,6 +252,7 @@ pub(crate) async fn run(
         shared,
         cancel,
         attempt: 0,
+        key: Secret::new(""),
     };
     if let Some(previous) = previous
         && let Err(error) = previous.await
@@ -284,12 +332,15 @@ impl Worker {
         loop {
             next = match next {
                 Next::WaitInput => {
+                    self.shared.reset();
+                    self.key = Secret::new("");
                     self.set(DestinationState::Idle);
                     match self.wait_active(&mut phase, None).await {
-                        Some(_) => Next::Connect,
+                        Some(_) => Next::Gate,
                         None => Next::Exit,
                     }
                 }
+                Next::Gate => self.wait_go(&mut phase).await,
                 Next::Connect => self.connect_and_run(&mut phase).await,
                 Next::Backoff(failure) => {
                     self.record_failure(&failure);
@@ -306,10 +357,12 @@ impl Worker {
                         until: Instant::now() + delay,
                         attempt: self.attempt,
                     });
+                    let mut armed = self.shared.armed.subscribe();
                     tokio::select! {
                         _ = self.cancel.cancelled() => Next::Exit,
                         _ = wait_over(&mut phase, None) => Next::WaitInput,
-                        _ = tokio::time::sleep(delay) => Next::Connect,
+                        _ = wait_disarmed(&mut armed) => Next::Gate,
+                        _ = tokio::time::sleep(delay) => Next::Gate,
                     }
                 }
                 Next::Attention(failure) => {
@@ -322,7 +375,7 @@ impl Worker {
                         _ = self.cancel.cancelled() => Next::Exit,
                         _ = self.shared.retry.notified() => {
                             self.event("destination_retry_requested", "");
-                            Next::WaitInput
+                            Next::Gate
                         }
                     }
                 }
@@ -331,7 +384,7 @@ impl Worker {
                         reason: cause.reason(),
                     });
                     match self.wait_active(&mut phase, Some(epoch)).await {
-                        Some(_) => Next::Connect,
+                        Some(_) => Next::Gate,
                         None => Next::Exit,
                     }
                 }
@@ -364,12 +417,46 @@ impl Worker {
         }
     }
 
+    /// 送ってよいと言われ、キーもそろうまで待つ。入力がなければ、入力待ちへ戻る。
+    async fn wait_go(&self, phase: &mut watch::Receiver<Phase>) -> Next {
+        let mut armed = self.shared.armed.subscribe();
+        loop {
+            let go = *armed.borrow_and_update();
+            let has_key = self.shared.key().is_some();
+            if matches!(*phase.borrow(), Phase::Active { .. }) {
+                if go && has_key {
+                    return Next::Connect;
+                }
+                self.set(if has_key {
+                    DestinationState::Held
+                } else {
+                    DestinationState::NeedsKey
+                });
+            }
+            tokio::select! {
+                _ = self.cancel.cancelled() => return Next::Exit,
+                _ = wait_over(phase, None) => return Next::WaitInput,
+                changed = armed.changed() => {
+                    if changed.is_err() {
+                        return Next::Exit;
+                    }
+                }
+            }
+        }
+    }
+
     async fn connect_and_run(&mut self, phase: &mut watch::Receiver<Phase>) -> Next {
+        let Some(key) = self.shared.key() else {
+            return Next::Gate;
+        };
+        self.key = key;
+        let mut armed = self.shared.armed.subscribe();
         self.set(DestinationState::Connecting);
         let connected = tokio::select! {
             _ = self.cancel.cancelled() => return Next::Exit,
             _ = wait_over(phase, None) => return Next::WaitInput,
-            result = connect(&self.ctx, &self.shared.config) => result,
+            _ = wait_disarmed(&mut armed) => return Next::Gate,
+            result = connect(&self.ctx, &self.shared.config, &self.key) => result,
         };
         let (mut framed, stream_id) = match connected {
             Ok(connected) => connected,
@@ -395,18 +482,24 @@ impl Worker {
         self.set(DestinationState::Live);
         let live_since = Instant::now();
 
-        let end = self.live(&mut framed, stream_id, phase, generation).await;
+        let end = self
+            .live(&mut framed, stream_id, phase, generation, &mut armed)
+            .await;
         match end {
-            LiveEnd::Cancelled | LiveEnd::InputEnded => {
+            LiveEnd::Cancelled | LiveEnd::InputEnded | LiveEnd::Stopped => {
                 self.set(DestinationState::Stopping);
                 self.shared.queue.close();
                 self.drain(&mut framed, stream_id).await;
                 slot.detach(self.id());
                 self.goodbye(&mut framed, stream_id).await;
-                if matches!(end, LiveEnd::Cancelled) {
-                    Next::Exit
-                } else {
-                    Next::WaitInput
+                match end {
+                    LiveEnd::Cancelled => Next::Exit,
+                    LiveEnd::Stopped => {
+                        self.attempt = 0;
+                        self.key = Secret::new("");
+                        Next::Gate
+                    }
+                    _ => Next::WaitInput,
                 }
             }
             LiveEnd::Failed(failure) => {
@@ -435,12 +528,14 @@ impl Worker {
         stream_id: u32,
         phase: &mut watch::Receiver<Phase>,
         generation: u64,
+        armed: &mut watch::Receiver<bool>,
     ) -> LiveEnd {
         let write_timeout = self.ctx.config.limits.write_timeout;
         loop {
             tokio::select! {
                 _ = self.cancel.cancelled() => return LiveEnd::Cancelled,
                 _ = wait_over(phase, Some(generation)) => return LiveEnd::InputEnded,
+                _ = wait_disarmed(armed) => return LiveEnd::Stopped,
                 popped = self.shared.queue.pop() => {
                     let message = match popped {
                         Ok(message) => message,
@@ -524,7 +619,7 @@ impl Worker {
         }
         let code = safe_code(
             command.status_code().unwrap_or("unknown"),
-            self.shared.config.stream_key.expose(),
+            self.key.expose(),
         );
         Some(Failure::new(ReasonCode::RemoteError, code))
     }
@@ -576,7 +671,7 @@ impl Worker {
 
     /// 配信の終了を知らせて閉じる。接続はどのみち捨てるので、失敗しても記録だけ残す。
     async fn goodbye(&self, framed: &mut Framed<Transport>, stream_id: u32) {
-        let key = self.shared.config.stream_key.expose();
+        let key = self.key.expose();
         let farewell = async {
             let unpublish = Command::new("FCUnpublish", 6.0, vec![Value::Null, Value::string(key)]);
             framed.send_command(0, &unpublish).await?;
@@ -612,6 +707,19 @@ async fn wait_over(phase: &mut watch::Receiver<Phase>, generation: Option<u64>) 
         }
         if phase.changed().await.is_err() {
             return;
+        }
+    }
+}
+
+/// 送るのをやめるよう言われるのを待つ。
+async fn wait_disarmed(armed: &mut watch::Receiver<bool>) {
+    loop {
+        if !*armed.borrow_and_update() {
+            return;
+        }
+        if armed.changed().await.is_err() {
+            // 知らせる側がいなくなった。止める合図は別に届くので、ここでは待ち続ける。
+            std::future::pending::<()>().await;
         }
     }
 }
@@ -668,6 +776,7 @@ async fn connect_tcp(
 async fn connect(
     ctx: &Ctx,
     config: &DestinationConfig,
+    key: &Secret,
 ) -> Result<(Framed<Transport>, u32), Failure> {
     let limits = &ctx.config.limits;
     let deadline = tokio::time::Instant::now() + limits.connect_timeout;
@@ -708,7 +817,7 @@ async fn connect(
 
     match timeout(
         limits.connect_timeout,
-        negotiate(transport, config, limits.max_message_size),
+        negotiate(transport, config, key, limits.max_message_size),
     )
     .await
     {
@@ -761,9 +870,10 @@ async fn wait_result(
 async fn negotiate(
     mut transport: Transport,
     config: &DestinationConfig,
+    key: &Secret,
     max_message_size: u32,
 ) -> Result<(Framed<Transport>, u32), Failure> {
-    let key = config.stream_key.expose();
+    let key = key.expose();
     handshake_client(&mut transport).await?;
     let mut framed = Framed::new(
         transport,

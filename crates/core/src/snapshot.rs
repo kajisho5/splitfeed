@@ -55,6 +55,9 @@ pub struct InputView {
     pub height: Option<u32>,
     /// 送り手が名乗った1秒あたりのコマ数。
     pub framerate: Option<f64>,
+    /// 直近のキーフレームの間隔のうち、いちばん短いものと長いもの（時刻を読んだ実測）。
+    pub keyframe_interval_min_ms: Option<u32>,
+    pub keyframe_interval_max_ms: Option<u32>,
     pub timestamp_regressions: u64,
     pub ignored_messages: u64,
 }
@@ -71,7 +74,7 @@ pub struct DestinationView {
     pub id: String,
     pub name: String,
     pub input: InputId,
-    /// `disabled` / `idle` / `connecting` / `live` / `backoff` /
+    /// `disabled` / `idle` / `held` / `needs_key` / `connecting` / `live` / `backoff` /
     /// `needs_attention` / `needs_resync` / `stopping`
     pub state: &'static str,
     /// 要確認・要再同期の理由。

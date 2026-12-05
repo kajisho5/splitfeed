@@ -14,6 +14,11 @@ pub enum Command {
     /// 配信先を加える、または同じ ID のものを置き換える。
     UpsertDestination(DestinationConfig),
     RemoveDestination(String),
+    /// 開始待ち・キー待ちの配信先へ送り始める。入力が来ていない配信先には効かない。
+    StartDestinations(Vec<DestinationStart>),
+    /// 配信先への送りを止めて、開始待ちに戻す。入力は切らない。
+    /// 配信のたびに変わるキーは、ここで忘れる。
+    StopDestinations(Vec<String>),
     /// 要確認になった配信先を、もう一度つなぎに行かせる。
     RetryDestination(String),
     /// 入力のキーを取り替える。いま送っている入力は切らず、次につなぐときから新しいキーになる。
@@ -21,6 +26,14 @@ pub enum Command {
         input: InputId,
         key: Secret,
     },
+}
+
+/// 送り始める配信先1件。
+#[derive(Debug, Clone)]
+pub struct DestinationStart {
+    pub id: String,
+    /// 配信のたびに変わるキー。いつも同じキーを使う配信先では使わない。
+    pub key: Option<Secret>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

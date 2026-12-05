@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::budget::Budget;
 use crate::command::{Command, CommandError};
 use crate::events::{Event, EventLog, unix_ms};
-use crate::fanout::{Fanout, InputState};
+use crate::fanout::{Fanout, InputState, Phase};
 use crate::ingest;
 use crate::model::{
     ConfigError, DestinationConfig, DestinationState, InputConfig, InputId, RelayConfig, Secret,
@@ -195,6 +195,8 @@ impl Ctx {
                     width: view.declared_video.map(|video| video.width),
                     height: view.declared_video.map(|video| video.height),
                     framerate: view.declared_video.and_then(|video| video.framerate),
+                    keyframe_interval_min_ms: view.keyframe_interval_ms.map(|(min, _)| min),
+                    keyframe_interval_max_ms: view.keyframe_interval_ms.map(|(_, max)| max),
                     timestamp_regressions: counters.timestamp_regressions.load(Ordering::Relaxed),
                     ignored_messages: counters.ignored_messages.load(Ordering::Relaxed),
                 }
@@ -466,6 +468,36 @@ impl Supervisor {
                 if let Some(handle) = self.workers.remove(&id) {
                     handle.cancel.cancel();
                     self.retired.push(handle.task);
+                }
+            }
+            Command::StartDestinations(starts) => {
+                for start in starts {
+                    let Some(handle) = self.workers.get(&start.id) else {
+                        continue;
+                    };
+                    let input = handle.shared.config.input;
+                    let active = matches!(
+                        *self.ctx.fanout.slot(input).phase().borrow(),
+                        Phase::Active { .. }
+                    );
+                    if !active {
+                        // 入力が来る前に予約はさせない。入力が始まるたびに、人が開始を決める。
+                        self.ctx.events.record(
+                            "destination_start_ignored",
+                            Some(input),
+                            Some(&start.id),
+                            "the input is not active",
+                        );
+                        continue;
+                    }
+                    handle.shared.start(start.key);
+                }
+            }
+            Command::StopDestinations(ids) => {
+                for id in ids {
+                    if let Some(handle) = self.workers.get(&id) {
+                        handle.shared.stop();
+                    }
                 }
             }
             Command::RetryDestination(id) => {

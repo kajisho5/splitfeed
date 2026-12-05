@@ -26,10 +26,10 @@ mod ingest;
 mod relay;
 mod worker;
 
-pub use command::{Command, CommandError};
+pub use command::{Command, CommandError, DestinationStart};
 pub use model::{
     ConfigError, DestinationConfig, DestinationState, InputConfig, InputId, Limits, ReasonCode,
-    RelayConfig, Scheme, Secret,
+    RelayConfig, Scheme, Secret, StartPolicy,
 };
 pub use relay::Relay;
 pub use snapshot::Snapshot;
