@@ -2229,6 +2229,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "splitfeed-translate"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+ "serde",
+ "splitfeed-core",
+ "splitfeed-testkit",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
