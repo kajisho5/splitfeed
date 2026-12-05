@@ -127,6 +127,36 @@ pub fn is_metadata(payload: &[u8]) -> bool {
     )
 }
 
+/// 送り手が説明（メタデータ）で名乗った映像の形。中身を解析した値ではない。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeclaredVideo {
+    pub width: u32,
+    pub height: u32,
+    /// 1秒あたりのコマ数。書かれていなければ `None`。
+    pub framerate: Option<f64>,
+}
+
+/// ストリームの説明から、幅・高さ・コマ数を読む。読めなければ `None`。
+pub fn declared_video(payload: &[u8]) -> Option<DeclaredVideo> {
+    let values = amf0::decode_all(payload).ok()?;
+    let table = values
+        .iter()
+        .find(|value| matches!(value, Value::Object(_) | Value::EcmaArray(_)))?;
+    let size = |key: &str| {
+        let number = table.get(key)?.as_f64()?;
+        (number.is_finite() && (1.0..=65_535.0).contains(&number)).then_some(number as u32)
+    };
+    let framerate = table
+        .get("framerate")
+        .and_then(Value::as_f64)
+        .filter(|rate| rate.is_finite() && (0.0..=1000.0).contains(rate) && *rate > 0.0);
+    Some(DeclaredVideo {
+        width: size("width")?,
+        height: size("height")?,
+        framerate,
+    })
+}
+
 /// 映像の符号化方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoCodec {
@@ -350,5 +380,41 @@ mod tests {
         assert!(decode_u32(&[0, 0]).is_err());
         assert_eq!(set_peer_bandwidth(5_000_000, 2), [0, 0x4c, 0x4b, 0x40, 2]);
         assert_eq!(user_control_stream_begin(1), [0, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn declared_video_is_read_from_metadata() {
+        let mut payload = Vec::new();
+        amf0::encode(&Value::string("@setDataFrame"), &mut payload);
+        amf0::encode(&Value::string("onMetaData"), &mut payload);
+        amf0::encode(
+            &Value::EcmaArray(vec![
+                ("width".to_owned(), Value::Number(1080.0)),
+                ("height".to_owned(), Value::Number(1920.0)),
+                ("framerate".to_owned(), Value::Number(60.0)),
+            ]),
+            &mut payload,
+        );
+        assert_eq!(
+            declared_video(&payload),
+            Some(DeclaredVideo {
+                width: 1080,
+                height: 1920,
+                framerate: Some(60.0)
+            })
+        );
+
+        // 幅や高さがない・おかしい説明は読まない。
+        let mut odd = Vec::new();
+        amf0::encode(&Value::string("onMetaData"), &mut odd);
+        amf0::encode(
+            &Value::object([
+                ("width", Value::Number(f64::NAN)),
+                ("height", Value::Number(720.0)),
+            ]),
+            &mut odd,
+        );
+        assert_eq!(declared_video(&odd), None);
+        assert_eq!(declared_video(&[0xff, 0x00]), None);
     }
 }

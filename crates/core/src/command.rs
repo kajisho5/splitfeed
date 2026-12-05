@@ -3,7 +3,7 @@
 
 use thiserror::Error;
 
-use crate::model::{ConfigError, DestinationConfig};
+use crate::model::{ConfigError, DestinationConfig, InputId, Secret};
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -16,6 +16,11 @@ pub enum Command {
     RemoveDestination(String),
     /// 要確認になった配信先を、もう一度つなぎに行かせる。
     RetryDestination(String),
+    /// 入力のキーを取り替える。いま送っている入力は切らず、次につなぐときから新しいキーになる。
+    SetInputKey {
+        input: InputId,
+        key: Secret,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

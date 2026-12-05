@@ -95,12 +95,7 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
         }
     };
 
-    let Some(input) = ctx
-        .config
-        .inputs
-        .iter()
-        .find(|input| input.key.matches(&key))
-    else {
+    let Some(input) = ctx.input_for_key(&key) else {
         ctx.events.record(
             "input_refused",
             None,
@@ -110,26 +105,25 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
         refuse(&mut framed, &ctx, "The stream key does not match.").await;
         return;
     };
-    let slot = ctx.fanout.slot(input.id);
+    let slot = ctx.fanout.slot(input);
     if slot.begin_session().is_err() {
         ctx.events.record(
             "input_refused",
-            Some(input.id),
+            Some(input),
             None,
             "this input is already publishing",
         );
         refuse(&mut framed, &ctx, "This input is already publishing.").await;
         return;
     }
-    ctx.events.record("input_started", Some(input.id), None, "");
+    ctx.events.record("input_started", Some(input), None, "");
 
     let reason = tokio::select! {
         _ = cancel.cancelled() => "relay_stopped",
         reason = publish(&mut framed, slot, &ctx) => reason,
     };
     drop(framed);
-    ctx.events
-        .record("input_lost", Some(input.id), None, reason);
+    ctx.events.record("input_lost", Some(input), None, reason);
     let epoch = slot.input_lost(reason);
 
     // 同じ入力の入り直しを待つ。そのあいだ、配信先との接続は保つ。
@@ -139,7 +133,7 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
             if slot.expire_grace(epoch) {
                 ctx.events.record(
                     "input_ended",
-                    Some(input.id),
+                    Some(input),
                     None,
                     "the input did not come back in time",
                 );
