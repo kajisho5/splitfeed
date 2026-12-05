@@ -19,6 +19,8 @@ export interface InputView {
   width: number | null;
   height: number | null;
   framerate: number | null;
+  keyframe_interval_min_ms: number | null;
+  keyframe_interval_max_ms: number | null;
   timestamp_regressions: number;
   ignored_messages: number;
 }
@@ -26,6 +28,8 @@ export interface InputView {
 export type DestinationState =
   | 'disabled'
   | 'idle'
+  | 'held'
+  | 'needs_key'
   | 'connecting'
   | 'live'
   | 'backoff'
@@ -90,6 +94,58 @@ export interface StateView {
   order: string[];
   pc_check: PcCheck;
   notices: Notice[];
+  broadcast: BroadcastView;
+  checks: InputCheck[];
+}
+
+export type StartMode = 'auto' | 'manual';
+export type Credential = 'saved' | 'each_time';
+
+export interface SetEntry {
+  id: string;
+  name: string;
+  destinations: string[];
+}
+
+export interface Plan {
+  id: string;
+  /// 「配信を開始」で送り始める対象か。
+  target: boolean;
+  credential: Credential;
+  service: string | null;
+}
+
+export interface BroadcastView {
+  start_mode: StartMode;
+  active_set: string | null;
+  sets: SetEntry[];
+  destinations: Plan[];
+}
+
+export type WarningKind = 'keyframe_interval' | 'bitrate' | 'portrait_discouraged';
+
+export interface CheckWarning {
+  kind: WarningKind;
+  destination: string;
+  measured: number | null;
+  limit: number | null;
+}
+
+export interface InputCheck {
+  input: InputId;
+  orientation: 'ok' | 'mismatch' | 'unknown';
+  warnings: CheckWarning[];
+}
+
+export interface Service {
+  id: string;
+  name: string;
+  endpoint: { scheme: 'rtmp' | 'rtmps'; host: string; port: number; app: string } | null;
+  credential: Credential;
+  max_video_kbps: number | null;
+  keyframe_recommended_ms: number | null;
+  keyframe_max_ms: number | null;
+  portrait: 'unknown' | 'accepted' | 'discouraged';
 }
 
 export interface SessionInfo {
@@ -109,6 +165,8 @@ export interface DestinationInfo {
   url: string;
   has_key: boolean;
   local_address: boolean;
+  credential: Credential;
+  service: string | null;
 }
 
 export interface DestinationInput {
@@ -117,6 +175,8 @@ export interface DestinationInput {
   input: InputId;
   url: string;
   stream_key: string;
+  credential: Credential;
+  service: string | null;
 }
 
 export interface IngestInfo {

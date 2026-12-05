@@ -99,15 +99,19 @@ export class App {
     private readonly lines: Lines,
   ) {}
 
-  static async start(): Promise<App> {
+  /// `upgraded` は、前のバージョンの設定ファイルから始める（始め方は「自動」に引き継がれる）。
+  /// `fresh` は、入れたばかりのときにアプリが書くのと同じ内容から始める（始め方は「手動」）。
+  static async start(from: 'upgraded' | 'fresh'): Promise<App> {
     const dataDir = mkdtempSync(join(tmpdir(), 'splitfeed-e2e-'));
     const admin = await freePort();
     const ingest = await freePort();
     // ほかとぶつからないポートにする。ほかの値は、アプリが初回に書く内容と同じ。
+    const shape =
+      from === 'upgraded' ? { version: 1 } : { version: 2, start_mode: 'manual', sets: [], active_set: null };
     writeFileSync(
       join(dataDir, 'config.json'),
       JSON.stringify({
-        version: 1,
+        ...shape,
         ingest: { addr: `127.0.0.1:${ingest}`, app_name: 'live' },
         admin_addr: `127.0.0.1:${admin}`,
         limits: {
@@ -151,14 +155,15 @@ export class App {
 }
 
 /// 作り物の映像と音声（H.264 + AAC）を、OBS の代わりに送り続ける。
-export function publish(ingest: number, key: string): ChildProcess {
+/// `keyframeEvery` は、キーフレームを何フレームごとに入れるか（毎秒30フレーム）。
+export function publish(ingest: number, key: string, keyframeEvery = 30): ChildProcess {
   return spawn(
     FFMPEG,
     [
       '-hide_banner', '-nostdin', '-loglevel', 'error', '-re',
       '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
       '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-bf', '0', '-b:v', '1500k',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', String(keyframeEvery), '-keyint_min', String(keyframeEvery), '-sc_threshold', '0', '-bf', '0', '-b:v', '1500k',
       '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k',
       '-f', 'flv', `rtmp://127.0.0.1:${ingest}/live/${key}`,
     ],

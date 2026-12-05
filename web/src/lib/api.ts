@@ -6,7 +6,10 @@ import type {
   Diagnostics,
   IngestInfo,
   InputId,
+  Service,
   SessionInfo,
+  SetEntry,
+  StartMode,
   StateView,
 } from './types';
 
@@ -85,6 +88,20 @@ export const api = {
     request('DELETE', `/api/destinations/${encodeURIComponent(id)}`),
   retryDestination: (id: string) =>
     request('POST', `/api/destinations/${encodeURIComponent(id)}/retry`),
+  /// その配信先だけ始める。配信のたびに変わるキーは、ここで渡す（保存されない）。
+  startDestination: (id: string, streamKey: string) =>
+    request('POST', `/api/destinations/${encodeURIComponent(id)}/start`, { stream_key: streamKey }),
+  startBroadcast: () => request('POST', '/api/broadcast/start'),
+  stopBroadcast: () => request('POST', '/api/broadcast/stop'),
+  createSet: (name: string, destinations: string[]) =>
+    json<SetEntry>('POST', '/api/sets', { name, destinations }),
+  updateSet: (id: string, name: string, destinations: string[]) =>
+    json<SetEntry>('PUT', `/api/sets/${encodeURIComponent(id)}`, { name, destinations }),
+  deleteSet: (id: string) => request('DELETE', `/api/sets/${encodeURIComponent(id)}`),
+  activateSet: (id: string | null) => request('POST', '/api/sets/active', { id }),
+  services: () => json<Service[]>('GET', '/api/services'),
+  updateSettings: (startMode: StartMode) =>
+    request('PUT', '/api/settings', { start_mode: startMode }),
   ingest: () => json<IngestInfo>('GET', '/api/ingest'),
   regenerateInputKey: (input: InputId) =>
     json<{ input: InputId; key: string }>('POST', '/api/ingest/key', { input }),
