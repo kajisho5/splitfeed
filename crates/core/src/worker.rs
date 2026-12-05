@@ -3,6 +3,7 @@
 //! ほかの配信先の送信係とは何も共有しない（共有するのは読み取り専用のペイロードだけ）。
 //! だから、この配信先が遅い・切れた・拒否された、のどれが起きても、ほかは止まらない。
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
@@ -13,7 +14,7 @@ use splitfeed_rtmp::chunk::{DecoderLimits, RawMessage};
 use splitfeed_rtmp::message::{Command, type_id};
 use tokio::net::{TcpStream, lookup_host};
 use tokio::sync::{Notify, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Duration, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
@@ -615,6 +616,54 @@ async fn wait_over(phase: &mut watch::Receiver<Phase>, generation: Option<u64>) 
     }
 }
 
+/// 次の宛先を試し始めるまでの間。
+///
+/// 名前から宛先が複数出てきたとき（IPv6 と IPv4 など）、先頭が返事をしないまま
+/// 持ち時間を使い切ると、つながるはずの宛先を試せない。だから少し待っても決まらなければ、
+/// 前のを待ちながら次も試し、先につながったほうを使う（RFC 8305 の考え方の簡略版）。
+const NEXT_ADDRESS_DELAY: Duration = Duration::from_millis(250);
+
+/// 宛先を順に試し、最初につながった接続を返す。
+async fn connect_tcp(
+    addresses: Vec<SocketAddr>,
+    deadline: tokio::time::Instant,
+) -> Result<TcpStream, Failure> {
+    let mut remaining = addresses.into_iter();
+    // 捨てられるとき、まだ試している途中のものは取りやめになる。
+    let mut attempts = JoinSet::new();
+    let mut last_error = None;
+    loop {
+        if attempts.is_empty() {
+            match remaining.next() {
+                Some(address) => {
+                    attempts.spawn(TcpStream::connect(address));
+                }
+                None => {
+                    let detail = last_error
+                        .map(|error: std::io::Error| error.to_string())
+                        .unwrap_or_default();
+                    return Err(Failure::new(ReasonCode::ConnectFailed, detail));
+                }
+            }
+        }
+        tokio::select! {
+            Some(joined) = attempts.join_next() => match joined {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(error)) => last_error = Some(error),
+                Err(error) => last_error = Some(std::io::Error::other(error)),
+            },
+            () = tokio::time::sleep(NEXT_ADDRESS_DELAY), if remaining.len() > 0 => {
+                if let Some(address) = remaining.next() {
+                    attempts.spawn(TcpStream::connect(address));
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(Failure::new(ReasonCode::ConnectTimeout, "connecting took too long"));
+            }
+        }
+    }
+}
+
 /// 配信先へつなぎ、配信開始まで進める。成功したら、配信先が決めたストリーム番号も返す。
 async fn connect(
     ctx: &Ctx,
@@ -636,24 +685,7 @@ async fn connect(
         ));
     }
 
-    let mut tcp = None;
-    let mut last_error = None;
-    for address in addresses {
-        match timeout_at(deadline, TcpStream::connect(address)).await {
-            Ok(Ok(stream)) => {
-                tcp = Some(stream);
-                break;
-            }
-            Ok(Err(error)) => last_error = Some(error),
-            Err(_) => return Err(timed_out()),
-        }
-    }
-    let Some(tcp) = tcp else {
-        let detail = last_error
-            .map(|error| error.to_string())
-            .unwrap_or_default();
-        return Err(Failure::new(ReasonCode::ConnectFailed, detail));
-    };
+    let tcp = connect_tcp(addresses, deadline).await?;
     tcp.set_nodelay(true).map_err(io_failure)?;
 
     let transport = match config.scheme {
@@ -858,5 +890,31 @@ mod tests {
         }
         assert!(ReasonCode::QueueBytesExceeded.is_overload());
         assert!(!ReasonCode::RemoteClosed.is_overload());
+    }
+
+    /// 誰も待っていないポート番号を1つ得る。
+    fn closed_port() -> SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dead_first_address_does_not_block_the_next_one() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let good = listener.local_addr().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let stream = connect_tcp(vec![closed_port(), good], deadline)
+            .await
+            .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), good);
+    }
+
+    #[tokio::test]
+    async fn all_addresses_refused_is_reported_as_connect_failed() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let failure = connect_tcp(vec![closed_port(), closed_port()], deadline)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code, ReasonCode::ConnectFailed);
     }
 }

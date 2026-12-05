@@ -360,11 +360,13 @@ async fn rejected_connect_needs_attention() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refused_connection_backs_off_and_recovers() {
     let port = free_port();
-    let harness = Harness::start(
-        fast_limits(),
-        vec![destination("d", port, InputId::Landscape)],
-    )
-    .await;
+    // Windows は、誰も待っていないポートへの接続を断られるまでに約2秒かかる。
+    // 「時間切れ」ではなく「断られた」と記録されることを見るので、接続の待ち時間は長めにする。
+    let limits = Limits {
+        connect_timeout: Duration::from_secs(8),
+        ..fast_limits()
+    };
+    let harness = Harness::start(limits, vec![destination("d", port, InputId::Landscape)]).await;
     let mut source = publisher(&harness, KEY_LANDSCAPE).await;
     harness
         .eventually("three failed attempts", || {
