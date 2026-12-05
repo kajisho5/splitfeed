@@ -104,13 +104,15 @@ jobs:
           $app.Refresh()
           if ($app.HasExited) { throw '起動して30秒のうちに終わってしまいました' }
           $size = (Get-Item target\release\splitfeed.exe).Length
-          @(
+          $lines = @(
             '### Windows の実測（GitHub のランナー、入力なし、起動して30秒後）',
             '',
             "- 実行ファイルの大きさ：$([math]::Round($size / 1MB, 2)) MiB",
             "- 使っているメモリ（ワーキングセット）：$([math]::Round($app.WorkingSet64 / 1MB, 1)) MiB",
             "- 自分専用のメモリ（プライベート）：$([math]::Round($app.PrivateMemorySize64 / 1MB, 1)) MiB"
-          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          )
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          $lines | Write-Host
           Stop-Process -Id $app.Id
 
       - name: zip にまとめる

@@ -49,9 +49,13 @@ rss_kb="$(ps -o rss= -p "$pid" | tr -d ' ')"
 size_bytes="$(stat -f %z "$app/Contents/MacOS/splitfeed")"
 kill "$pid"
 trap - EXIT
+# macOS 標準の bash 3.2 は、"…$(… \"…\" …)…" の入れ子の引用を正しく扱えないので、先に計算しておく。
+size_mib="$(awk -v n="$size_bytes" 'BEGIN { printf "%.2f", n / 1048576 }')"
+rss_mib="$(awk -v n="$rss_kb" 'BEGIN { printf "%.1f", n / 1024 }')"
+[ -n "$size_mib" ] && [ -n "$rss_mib" ]
 {
   echo "### macOS の実測（GitHub のランナー、入力なし、起動して30秒後）"
   echo
-  echo "- 実行ファイルの大きさ（2つの CPU 向けを合わせたもの）：$(awk "BEGIN{printf \"%.2f\", $size_bytes/1048576}") MiB"
-  echo "- 使っているメモリ（RSS）：$(awk "BEGIN{printf \"%.1f\", $rss_kb/1024}") MiB"
+  echo "- 実行ファイルの大きさ（2つの CPU 向けを合わせたもの）：$size_mib MiB"
+  echo "- 使っているメモリ（RSS）：$rss_mib MiB"
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
