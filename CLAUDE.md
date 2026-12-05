@@ -10,7 +10,7 @@ OBS などから受けた RTMP を、映像と音声を作り直さずに複数�
 
 ## 守ること
 
-- 画面の見た目は、承認済みの見本（`docs/mockups/relay.html`、`docs/A2-*.png`）に合わせる。見た目を大きく変えるときは、先に見本を出して承認をもらう
+- 画面の見た目は、承認済みの見本（`docs/mockups/relay.html`、`docs/A2-*.png`）と `docs/screen.md` に合わせる。見た目を大きく変えるときは、先に見本を出して承認をもらう
 - 映像と音声の中身と時刻を書き換えない。圧縮・伸張の部品を依存に入れない（`crates/core/tests/no_codecs.rs` が見張る）
 - キー・URL・認証情報・一回限りのコードを、ログ・URL・診断・画面・テストの出力に出さない。キーは `Secret` 型に入れる
 - RTMPS の証明書の検証は必須。無効にする設定は作らない
@@ -35,6 +35,8 @@ OBS などから受けた RTMP を、映像と音声を作り直さずに複数�
 - `web`：管理画面（Svelte）。`e2e` に、本物のアプリを起動して確かめるテスト
 - `testkit`：テスト用の偽の配信先、作り物の送り手、ffmpeg の呼び出し
 - `docs/mockups`：画面の見本の元
+- `packaging`：配る物を作る道具（Mac のアプリの組み立て、Windows のアイコン、ライセンス一覧、仮のアイコンの絵）
+- `.github/workflows/release.yml`：main のバージョンが未リリースなら、Windows の zip と Mac の dmg を作ってリリースに載せる
 
 ## 確かめ方
 
@@ -45,3 +47,8 @@ OBS などから受けた RTMP を、映像と音声を作り直さずに複数�
 - `cd crates/rtmp/fuzz && cargo +nightly fuzz run chunk -- -max_total_time=60`（ほかに `amf0`、`message`）
 - `cargo build -p splitfeed -p splitfeed-testkit && cd web && npx playwright test --trace off`（画面のテスト。ffmpeg が要る）
 - Windows と macOS は GitHub Actions（`.github/workflows/ci.yml`）で確かめる
+
+## リリース
+
+- バージョンを上げるときは、`Cargo.toml` の `version` と `docs/releases/<バージョン>.md` を一緒に変える。main に入ると自動でリリースされる
+- 依存を足したら `packaging/licenses.sh <出力先>` が通ることを確かめる（認めるライセンスは `about.toml`）

@@ -11,7 +11,7 @@
 | 1〜2 | 中継の心臓部（画面なし） | 済み。Linux・Windows・macOS の自動確認で確かめる |
 | 3 | 画面 | 承認済み（A案・入力2本）。設定・キーの保存・管理画面の窓口・5つの画面・常駐アプリまで作った。12章 |
 | 4 | 記録と計測、翻訳の差し込み口 | 作った。13章 |
-| 5 | Windows と Mac での確認、配布 | 未着手 |
+| 5 | Windows と Mac での確認、配布 | 配る仕組みまで作った。実機での確認と Windows の署名はまだ。14章 |
 
 ## 2. 部品のバージョン
 
@@ -63,7 +63,7 @@ rustls の暗号の部品は aws-lc-rs を使う。ring を既定にする関数
 - ISC、BSD-3-Clause、Unicode-3.0、CC0-1.0：少数（rustls・aws-lc-rs・subtle など）
 - 「LGPL-2.1 以降」を選択肢に含むものが1つあるが、MIT か Apache-2.0 を選べる
 
-aws-lc-rs は C のコードを含む（ビルドに C コンパイラと CMake が要る）。配るときは各ライセンスの文面を同梱する。同梱の仕方は段階5で決める。
+aws-lc-rs は C のコードを含む（ビルドに C コンパイラと CMake が要る）。配るときは各ライセンスの文面を同梱する。同梱の仕方は14章。
 
 ## 5. 心臓部のつくり
 
@@ -244,3 +244,40 @@ relay（まとめ役）：命令を受け、1秒ごとに状態の写しを作�
 ### 段階3の自動確認で見つけて直したこと
 
 - 配信を終えた送り手（ffmpeg）が、Windows で「閉じるときにエラー」と報告することがあった。原因：送り手は終わりの知らせを続けて送るのに、1つ目を受けた時点で接続を手放していたため、OS が残りを「切断」として返していた。直し方：終わりの知らせを受けたら、書き込み側を閉じ、相手が閉じるまで（最長1秒）残りを受け取ってから手放す。直す前は落ち、直した後は通るテストを足した
+
+## 14. 段階5で作ったもの
+
+### 配る形
+
+| OS | 形 | 署名 |
+| --- | --- | --- |
+| Windows（64ビット） | `SPLITFEED-<バージョン>-windows-x64.zip`（`splitfeed.exe`、`LICENSES.txt`、`README.txt`）。インストーラーは無い | まだ無い。SignPath に申請する（下書きは `signpath-application.md`） |
+| macOS（Apple シリコンと Intel の両方で動く形） | `SPLITFEED-<バージョン>.dmg`（`SPLITFEED.app` と `LICENSES.txt`） | Developer ID の署名と Apple の公証（`kajisho5/runway` の `mac-notarize`） |
+
+- `.github/workflows/release.yml`：main に入った `Cargo.toml` のバージョンのリリースがまだ無ければ、Windows と Mac の配る物を作って GitHub のリリースに載せる。0.x のうちは「試し用（Pre-release）」で出す
+- バージョンを上げるときは、`Cargo.toml` の `version` と `docs/releases/<バージョン>.md`（リリースの説明）を一緒に変える。説明が無いとリリースは止まる
+- Windows の実行ファイルには、アイコン・製品名（`SPLITFEED`）・バージョンを入れる（winresource 0.1.34、https://crates.io/crates/winresource ）。リリースのたびに、入った値を確かめる
+- Mac のアプリは Dock に出さない（`LSUIElement`）。Bundle ID は `com.seventhwell.splitfeed`。対応は macOS 11 以降として組み立てている
+- ライセンスの同梱：cargo-about 0.9.3（https://crates.io/crates/cargo-about ）で、配る実行ファイルに入る Rust の部品の文面を集め、画面に入る Svelte と IBM Plex Sans JP（SIL Open Font License 1.1）の文面を足して、`LICENSES.txt` の1つにまとめる（`packaging/licenses.sh`）。認めるライセンスの種類は `about.toml` に並べてあり、そこに無い種類が入ると失敗して気づける
+- アプリのアイコンは仮のもの（常駐アイコンと同じ図案）。`packaging/icon/make.py` で描く。正式な図案は、見本を出して承認をもらってから差し替える
+
+### 確かめたこと（事実）
+
+- Windows と macOS の GitHub のランナーで、本物のアプリを起動して Chromium で操作するテスト13本が通る。Windows では DPAPI、macOS ではキーチェーンに実際にキーを保存している
+- 両方のランナーで、常駐アイコンを出す動かし方で起動でき、管理画面が応え、5秒後も動いている（絵が出ているかは確かめられない）
+- 手元（Linux）でライセンス一覧を作り、93件の文面（MIT 79、ISC 3、BSD-3-Clause 3、Unicode-3.0 2、Apache-2.0 2、ほかに Svelte と書体）が入ることを確かめた
+
+### 自動確認で見つけて直したこと
+
+- Windows の CI に入れた ffmpeg（Chocolatey）は、本物を別プロセスで起こす取り次ぎ役だった。テストがそれを止めても本物は送り続けるので、「入力が切れたら知らせる」テストだけが失敗した。CI で本物の置き場を PATH の先頭に足して直した。アプリの不具合ではない
+
+### 未確認・まだやっていないこと
+
+- 実機（人が使う Windows と Mac）での動き：常駐アイコンの見え方、既定のブラウザで開くこと、Mac でキーチェーンの許可を聞かれるか、macOS 11 で本当に動くか
+- OBS の実機と、実際の配信サービスへの送信。試す手順は `try-with-obs.md`
+- Windows の受け入れテスト（4つの配信先で60分、最大8件の接続と切断の繰り返し）。自動のテストは短い時間のものだけ
+- Chromium 以外のブラウザ（Safari、Firefox、Edge）で管理画面に入れるか
+- 実行ファイルの大きさと、常駐時のメモリ：リリースの作業の中で測って、その実行結果のまとめに書く（Windows はワーキングセットとプライベート、Mac は RSS。どれも GitHub のランナーで、入力なし、起動して30秒後）。測った値が出たら、ここに写す
+- Windows の署名（SignPath の申請は持ち主が行う）
+- 設定ファイルの移行：設定の形はまだバージョン1だけなので、移行の処理は無い
+
