@@ -11,7 +11,7 @@
 | 1〜2 | 中継の心臓部（画面なし） | 済み。Linux・Windows・macOS の自動確認で確かめる |
 | 3 | 画面 | 承認済み（A案・入力2本）。設定・キーの保存・管理画面の窓口・5つの画面・常駐アプリまで作った。12章 |
 | 4 | 記録と計測、翻訳の差し込み口 | 作った。13章 |
-| 5 | Windows と Mac での確認、配布 | バージョン 0.1.0 を試し用として出した。実機での確認と Windows の署名はまだ。14章 |
+| 5 | Windows と Mac での確認、配布 | バージョン 0.1.0 を試し用として出した。実機での確認はまだ。Windows は署名を付けない。14章 |
 
 ## 2. 部品のバージョン
 
@@ -251,7 +251,7 @@ relay（まとめ役）：命令を受け、1秒ごとに状態の写しを作�
 
 | OS | 形 | 署名 |
 | --- | --- | --- |
-| Windows（64ビット） | `SPLITFEED-<バージョン>-windows-x64.zip`（`splitfeed.exe`、`LICENSES.txt`、`README.txt`）。インストーラーは無い | まだ無い。SignPath に申請する（下書きは `signpath-application.md`） |
+| Windows（64ビット） | `SPLITFEED-<バージョン>-windows-x64.zip`（`splitfeed.exe`、`LICENSES.txt`、`README.txt`）。インストーラーは無い | 付けない（持ち主の判断、2026-12-05。SignPath への申請はしない）。開くときに Windows の警告が出る |
 | macOS（Apple シリコンと Intel の両方で動く形） | `SPLITFEED-<バージョン>.dmg`（`SPLITFEED.app` と `LICENSES.txt`） | Developer ID の署名と Apple の公証（`kajisho5/runway` の `mac-notarize`） |
 
 - `.github/workflows/release.yml`：main に入った `Cargo.toml` のバージョンのリリースがまだ無ければ、Windows と Mac の配る物を作って GitHub のリリースに載せる。0.x のうちは「試し用（Pre-release）」で出す
@@ -286,6 +286,5 @@ relay（まとめ役）：命令を受け、1秒ごとに状態の写しを作�
 - Windows の受け入れテスト（4つの配信先で60分、最大8件の接続と切断の繰り返し）。自動のテストは短い時間のものだけ
 - Chromium 以外のブラウザ（Safari、Firefox、Edge）で管理画面に入れるか
 - 配信しているあいだのメモリと CPU、長い時間動かしたときの増え方（上の値は、入力なしで起動して30秒後のものだけ）
-- Windows の署名（SignPath の申請は持ち主が行う）
 - 設定ファイルの移行：設定の形はまだバージョン1だけなので、移行の処理は無い
 
