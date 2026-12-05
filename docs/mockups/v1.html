@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPLITFEED バージョン1の追加機能（見本）</title>
+<!-- 見本。書体と中身は v1.mjs が差し込む。製品の画面ではない。 -->
+<!--FONT-->
+<style>
+:root {
+  --ground: #20262b; --surface: #2a3238; --rule: #3b454d;
+  --text: #e8ecee; --sub: #9aa6ae; --warn: #f0b429; --stop: #ff6b5e;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--ground); color: var(--text);
+  font-family: "IBM Plex Sans JP", sans-serif; font-size: 14px; line-height: 1.5;
+  font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
+  word-break: auto-phrase; text-wrap: pretty;
+}
+header { display: flex; align-items: center; height: 60px; padding: 0 40px; border-bottom: 1px solid var(--rule); }
+.brand { font-weight: 600; letter-spacing: .08em; margin-right: 42px; }
+nav { display: flex; gap: 32px; align-self: stretch; }
+nav a { display: flex; align-items: center; color: var(--sub); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+nav a[aria-current] { color: var(--text); border-bottom-color: var(--text); }
+button, .btn {
+  font: inherit; color: var(--text); background: none; border: 1px solid #5a6770;
+  border-radius: 4px; height: 44px; padding: 0 18px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+button.main { background: var(--text); color: var(--ground); border-color: var(--text); font-weight: 600; }
+button.big { height: 56px; padding: 0 28px; font-size: 17px; }
+header > button { margin-left: auto; }
+main { padding: 28px 40px 0; }
+h1 { font-size: 22px; font-weight: 500; }
+h2 { font-size: 17px; font-weight: 500; }
+.lead { color: var(--sub); margin-top: 6px; }
+.sub { color: var(--sub); } .small { font-size: 13px; }
+.warn { color: var(--warn); } .stop { color: var(--stop); } .idle { color: var(--sub); }
+.mark { width: 10px; height: 10px; flex: none; display: inline-block; }
+.mark.live { background: var(--text); border-radius: 50%; }
+.mark.ring { border: 2px solid currentColor; border-radius: 50%; }
+.mark.square { background: currentColor; }
+
+/* 中継 */
+.group { display: grid; grid-template-columns: 300px 150px minmax(0, 1fr); position: relative; }
+.group + .group { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--rule); }
+.input { align-self: center; padding: 12px 0; min-width: 0; }
+.input .label { color: var(--sub); font-size: 13px; }
+.input .state { font-size: 20px; font-weight: 500; margin-top: 6px; }
+.input .rate { font-size: 40px; font-weight: 500; letter-spacing: -.02em; line-height: 1.15; margin-top: 2px; }
+.input .rate small, .stat small { font-size: 13px; font-weight: 400; color: var(--sub); letter-spacing: 0; margin-left: 4px; }
+.input .shape { color: var(--sub); font-size: 13px; margin-top: 2px; }
+.input .note { font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+svg.wires { position: absolute; left: 300px; top: 0; width: 150px; height: 100%; overflow: visible; }
+.dests { list-style: none; grid-column: 3; min-width: 0; }
+.dest { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; padding: 18px 0 18px 20px; border-bottom: 1px solid var(--rule); }
+.group .dest:last-child { border-bottom: 0; }
+.name { font-size: 20px; font-weight: 500; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status { display: flex; align-items: center; gap: 10px; margin-top: 2px; white-space: nowrap; }
+.stats { display: grid; grid-template-columns: 124px 110px 110px; column-gap: 24px; text-align: right; align-self: start; }
+.stat .k { color: var(--sub); font-size: 13px; }
+.stat .v { font-size: 22px; font-weight: 500; letter-spacing: -.01em; line-height: 1.3; white-space: nowrap; }
+.stat .v.zero { color: var(--sub); }
+.detail { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; margin-top: 8px; font-size: 13px; }
+.detail p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.detail .actions { display: flex; gap: 12px; flex: none; align-items: center; }
+
+/* 配信前チェック */
+.checks { margin-top: 14px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; row-gap: 4px; font-size: 13px; }
+.checks dt { color: var(--sub); white-space: nowrap; }
+.checks dd { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.checks dd .mark { width: 8px; height: 8px; align-self: center; }
+.checks .why { grid-column: 1 / -1; margin: 2px 0 4px; overflow-wrap: anywhere; }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 40px; }
+.go { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+
+/* 入力欄 */
+label.field { display: block; margin-top: 20px; }
+label.field > span { display: block; color: var(--sub); font-size: 13px; margin-bottom: 6px; }
+.box {
+  display: flex; align-items: center; height: 44px; padding: 0 12px; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 4px; min-width: 0; white-space: nowrap; overflow: hidden;
+}
+.box.sel::after { content: ""; margin-left: auto; width: 8px; height: 8px; border-right: 2px solid var(--sub); border-bottom: 2px solid var(--sub); transform: rotate(45deg) translateY(-3px); flex: none; }
+.box .ph { color: var(--sub); }
+.hint { color: var(--sub); font-size: 13px; margin-top: 6px; }
+.row { display: flex; gap: 12px; align-items: center; }
+.narrow { max-width: 640px; }
+.radio { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.radio i { width: 16px; height: 16px; border: 2px solid var(--sub); border-radius: 50%; flex: none; }
+.radio.on i { border-color: var(--text); box-shadow: inset 0 0 0 3px var(--ground); background: var(--text); }
+.tick { width: 18px; height: 18px; border: 2px solid var(--sub); border-radius: 3px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.tick.on { border-color: var(--text); background: var(--text); }
+.tick.on::after { content: ""; width: 9px; height: 5px; border-left: 2px solid var(--ground); border-bottom: 2px solid var(--ground); transform: rotate(-45deg) translateY(-1px); }
+
+/* 一覧 */
+.list { list-style: none; margin-top: 16px; border-top: 1px solid var(--rule); }
+.list > li { display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.list .grow { flex: 1; min-width: 0; }
+.list .t { font-size: 17px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 上の帯（案2） */
+.band { display: flex; align-items: center; gap: 24px; padding: 16px 40px; border-bottom: 1px solid var(--rule); background: var(--surface); }
+.band .grow { flex: 1; min-width: 0; }
+.band .t { font-size: 17px; font-weight: 500; }
+
+/* 手順（案3・初回設定） */
+.steps { list-style: none; margin-top: 24px; counter-reset: step; }
+.steps > li { counter-increment: step; display: grid; grid-template-columns: 44px minmax(0, 1fr); padding: 20px 0; border-top: 1px solid var(--rule); }
+.steps > li::before { content: counter(step); font-size: 22px; font-weight: 500; color: var(--sub); line-height: 1.3; }
+.steps > li.now::before { color: var(--text); }
+.steps > li.done::before { content: ""; width: 12px; height: 12px; margin-top: 9px; border-radius: 50%; background: var(--text); }
+.steps .body { min-width: 0; }
+.steps li:not(.now) h2 { color: var(--sub); }
+.steps li.done h2 { color: var(--text); }
+.copy { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; column-gap: 12px; row-gap: 10px; align-items: center; margin-top: 14px; }
+.copy .k { color: var(--sub); font-size: 13px; }
+table.sets { border-collapse: collapse; margin-top: 16px; width: 100%; }
+table.sets th, table.sets td { padding: 12px 16px 12px 0; border-bottom: 1px solid var(--rule); text-align: left; font-weight: 400; vertical-align: middle; }
+table.sets thead th { color: var(--sub); font-size: 13px; }
+table.sets td.c, table.sets th.c { text-align: center; width: 110px; padding-right: 0; }
+table.sets tbody th { font-size: 17px; font-weight: 500; }
+table.sets tbody th small { display: none; color: var(--sub); font-size: 13px; font-weight: 400; }
+footer { display: flex; gap: 40px; align-items: baseline; margin: 24px 40px 0; padding: 16px 0 24px; border-top: 1px solid var(--rule); color: var(--sub); font-size: 13px; }
+footer b { color: var(--text); font-weight: 500; font-size: 15px; margin-left: 8px; }
+.cap { margin: 0 40px; padding: 14px 0 20px; color: var(--sub); font-size: 13px; border-top: 1px solid var(--rule); margin-top: 28px; }
+
+@media (max-width: 640px) {
+  header { padding: 0 16px; height: auto; flex-wrap: wrap; row-gap: 0; padding-top: 10px; }
+  nav { order: 3; flex-basis: 100%; gap: 22px; height: 44px; overflow-x: auto; }
+  main { padding: 20px 16px 0; }
+  .band { padding: 14px 16px; flex-wrap: wrap; gap: 12px; }
+  .band .grow { flex-basis: 100%; }
+  .band .box { flex: 1; width: auto !important; }
+  .group { display: block; }
+  svg.wires { display: none; }
+  .dest { grid-template-columns: minmax(0, 1fr); row-gap: 10px; padding-left: 0; }
+  .stats { text-align: left; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+  .detail { flex-wrap: wrap; } .detail p { flex-basis: 100%; }
+  .detail .actions { flex-wrap: wrap; flex-basis: 100%; }
+  .detail .actions .box { flex: 1 1 100%; width: auto !important; }
+  .two { grid-template-columns: minmax(0, 1fr); }
+  /* 電話の幅では、名前の下に入力の種類を回し、編集は名前を押して開く */
+  table.sets .wide { display: none; }
+  table.sets td.c, table.sets th.c { width: 56px; }
+  table.sets tbody th { font-size: 15px; }
+  table.sets tbody th small { display: block; }
+  table.sets thead th.c { font-size: 12px; }
+  .go button { width: 100%; }
+  .copy { grid-template-columns: minmax(0, 1fr) auto; } .copy .k { grid-column: 1 / -1; margin-bottom: -6px; }
+  footer, .cap { margin-left: 16px; margin-right: 16px; flex-wrap: wrap; gap: 8px 24px; }
+}
+</style>
+</head>
+<body>
+<!--BODY-->
+<script>
+// 線を引く。行の位置を測ってから描く。
+const COLOR = { text: '#e8ecee', sub: '#9aa6ae', warn: '#f0b429', stop: '#ff6b5e' };
+function draw() {
+  for (const group of document.querySelectorAll('.group')) {
+    const svg = group.querySelector('svg');
+    if (!svg || getComputedStyle(svg).display === 'none') continue;
+    const top = group.getBoundingClientRect().top;
+    const mid = el => { const r = el.getBoundingClientRect(); return Math.round(r.top + r.height / 2 - top); };
+    const mode = group.dataset.mode; // live | held | gate
+    const anchor = group.querySelector('.input .rate') || group.querySelector('.input .state');
+    const inY = mid(anchor);
+    const rows = [...group.querySelectorAll('.dest')].map(li => ({ y: mid(li.querySelector('.name')), state: li.dataset.state }));
+    const END = svg.getBoundingClientRect().width, X = Math.round(END * 0.5);
+    const ys = [inY, ...rows.map(r => r.y)];
+    const dash = 'stroke-dasharray="6 5"';
+    let out = `<g fill="none" stroke-width="2">`;
+    if (mode === 'gate') {
+      // 開いたスイッチ：入力からの線はここで止まり、先は点線。
+      const G = X - 34;
+      out += `<path stroke="${COLOR.text}" d="M0 ${inY}H${G - 5}"/>`;
+      out += `<circle cx="${G}" cy="${inY}" r="5" stroke="${COLOR.text}"/>`;
+      out += `<path stroke="${COLOR.text}" d="M${G + 4} ${inY - 3}L${G + 26} ${inY - 20}"/>`;
+      out += `<circle cx="${X - 5}" cy="${inY}" r="5" stroke="${COLOR.sub}"/>`;
+      out += `<path stroke="${COLOR.sub}" ${dash} d="M${X} ${Math.min(...ys)}V${Math.max(...ys)}"/>`;
+    } else {
+      const base = mode === 'held' ? `stroke="${COLOR.sub}" ${dash}` : `stroke="${COLOR.text}"`;
+      out += `<path ${base} d="M0 ${inY}H${X}M${X} ${Math.min(...ys)}V${Math.max(...ys)}"/>`;
+    }
+    const STUB = 40;
+    for (const r of rows) {
+      if (r.state === 'live') out += `<path stroke="${COLOR.text}" d="M${X} ${r.y}H${END}"/>`;
+      else if (r.state === 'backoff') out += `<path stroke="${COLOR.warn}" ${dash} d="M${X} ${r.y}H${END}"/>`;
+      else if (r.state === 'held' || r.state === 'needkey') out += `<path stroke="${COLOR.sub}" ${dash} d="M${X} ${r.y}H${END}"/>`;
+      else out += `<path stroke="${COLOR.stop}" d="M${X} ${r.y}H${X + STUB}"/><rect x="${X + STUB}" y="${r.y - 7}" width="14" height="14" fill="${COLOR.stop}" stroke="none"/>`;
+    }
+    svg.innerHTML = out + '</g>';
+  }
+}
+document.fonts.ready.then(draw);
+document.fonts.addEventListener('loadingdone', draw);
+addEventListener('resize', draw);
+</script>
+</body>
+</html>
