@@ -68,14 +68,41 @@ jobs:
       - name: テスト
         run: cargo test --workspace --locked -- --include-ignored
 
-      # 本物のアプリを起動して、ブラウザ（Chromium）で管理画面を端から端まで確かめる
-      - name: 画面のテスト（Linux）
+      # 本物のアプリを起動して、ブラウザ（Chromium）で管理画面を端から端まで確かめる。
+      # Windows では DPAPI、macOS ではキーチェーンに、本物のキーの置き場を使う。
+      - name: 画面のテストの準備
+        run: cargo build --locked -p splitfeed -p splitfeed-testkit
+
+      - name: Chromium（Linux）
         if: runner.os == 'Linux'
         working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Chromium（Windows・macOS）
+        if: runner.os != 'Linux'
+        working-directory: web
+        run: npx playwright install chromium
+
+      - name: 画面のテスト
+        working-directory: web
+        run: npx playwright test --trace off
+
+      # 常駐アイコンを出す動かし方で起動できること（絵は確かめられない。落ちないことと、管理画面が応えることだけ）
+      - name: 常駐での起動（Windows・macOS）
+        if: runner.os != 'Linux'
+        shell: bash
         run: |
-          cargo build --locked -p splitfeed -p splitfeed-testkit
-          npx playwright install --with-deps chromium
-          npx playwright test --trace off
+          export SPLITFEED_DATA_DIR="$RUNNER_TEMP/splitfeed-tray"
+          ./target/debug/splitfeed &
+          app=$!
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail --output /dev/null http://127.0.0.1:8765/; then break; fi
+            sleep 1
+          done
+          curl --silent --fail --output /dev/null http://127.0.0.1:8765/
+          sleep 5
+          kill -0 "$app"
+          kill "$app"
 
   fuzz:
     name: fuzz (短時間)
