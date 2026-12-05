@@ -68,7 +68,9 @@ impl Harness {
         destinations: Vec<DestinationConfig>,
         roots: rustls::RootCertStore,
     ) -> Self {
-        let ingest: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().expect("address");
+        let ingest: SocketAddr = format!("127.0.0.1:{}", free_port())
+            .parse()
+            .expect("address");
         let config = RelayConfig {
             ingest_addr: ingest,
             app_name: APP.to_owned(),
@@ -143,7 +145,8 @@ impl Harness {
 
     /// 決まった名前の出来事が記録されるまで待って、最初の1件を返す。
     pub async fn wait_event(&self, code: &str) -> splitfeed_core::events::Event {
-        self.eventually(&format!("the event {code}"), || self.has_event(code)).await;
+        self.eventually(&format!("the event {code}"), || self.has_event(code))
+            .await;
         self.relay
             .events()
             .into_iter()
@@ -165,9 +168,11 @@ impl Harness {
 
 /// 偽の配信先が、決まった数のメッセージを受け取り終えるまで待つ。
 pub async fn wait_messages(fake: &FakeDestination, session: usize, count: usize) {
-    fake.wait_for(&format!("{count} messages in session {session}"), PATIENCE, |s| {
-        s.get(session).is_some_and(|s| s.messages.len() >= count)
-    })
+    fake.wait_for(
+        &format!("{count} messages in session {session}"),
+        PATIENCE,
+        |s| s.get(session).is_some_and(|s| s.messages.len() >= count),
+    )
     .await;
 }
 
@@ -176,7 +181,11 @@ pub async fn wait_messages(fake: &FakeDestination, session: usize, count: usize)
 /// 正しい形：説明 → 映像の設定 → 音声の設定 → キーフレーム → 以後は送り手の並びと同じ（抜けなし）。
 /// 送り手の並びの中で、流れ始めた位置を返す。
 pub fn assert_resumed(received: &[Recorded], sent: &[Recorded]) -> usize {
-    assert!(received.len() > 3, "received only {} messages", received.len());
+    assert!(
+        received.len() > 3,
+        "received only {} messages",
+        received.len()
+    );
     assert_eq!(received[0], sent[0], "stream description first");
     assert_eq!(received[1], sent[1], "video setup second");
     assert_eq!(received[2], sent[2], "audio setup third");
@@ -189,6 +198,10 @@ pub fn assert_resumed(received: &[Recorded], sent: &[Recorded]) -> usize {
     assert!(start >= 3);
     let tail = &received[3..];
     assert!(sent.len() >= start + tail.len());
-    assert_eq!(tail, &sent[start..start + tail.len()], "no gaps after the keyframe");
+    assert_eq!(
+        tail,
+        &sent[start..start + tail.len()],
+        "no gaps after the keyframe"
+    );
     start
 }

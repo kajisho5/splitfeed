@@ -244,7 +244,9 @@ impl ChunkDecoder {
             0 => (
                 Some(be24(&header[3..6])),
                 Some(header[6]),
-                Some(u32::from_le_bytes(header[7..11].try_into().expect("4 bytes"))),
+                Some(u32::from_le_bytes(
+                    header[7..11].try_into().expect("4 bytes"),
+                )),
             ),
             1 => (Some(be24(&header[3..6])), Some(header[6]), None),
             _ => (None, None, None),
@@ -264,7 +266,9 @@ impl ChunkDecoder {
                 });
             }
             if known.is_none() && self.streams.len() >= self.limits.max_chunk_streams {
-                return Err(RtmpError::TooManyChunkStreams(self.limits.max_chunk_streams));
+                return Err(RtmpError::TooManyChunkStreams(
+                    self.limits.max_chunk_streams,
+                ));
             }
         }
 
@@ -382,7 +386,11 @@ impl ChunkEncoder {
         assert!(payload.len() <= 0x00ff_ffff, "payload too large for RTMP");
 
         let extended = timestamp >= EXTENDED_TIMESTAMP;
-        let field = if extended { EXTENDED_TIMESTAMP } else { timestamp };
+        let field = if extended {
+            EXTENDED_TIMESTAMP
+        } else {
+            timestamp
+        };
         let chunk_size = self.chunk_size as usize;
         out.reserve(payload.len() + 16 + (payload.len() / chunk_size) * 7);
 
@@ -441,7 +449,9 @@ mod tests {
     }
 
     fn pattern(len: usize, seed: u8) -> Vec<u8> {
-        (0..len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
+        (0..len)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
     }
 
     #[test]
@@ -536,7 +546,10 @@ mod tests {
         decoder.push(&[0x06, 0, 0, 0, 0, 0x03, 0xe9, 9, 1, 0, 0, 0]);
         assert_eq!(
             decoder.next_message(),
-            Err(RtmpError::MessageTooLarge { len: 1001, max: 1000 })
+            Err(RtmpError::MessageTooLarge {
+                len: 1001,
+                max: 1000
+            })
         );
     }
 
@@ -544,7 +557,10 @@ mod tests {
     fn rejects_short_header_on_unknown_stream() {
         let mut decoder = ChunkDecoder::new(DecoderLimits::default());
         decoder.push(&[0xc5, 1, 2, 3]);
-        assert_eq!(decoder.next_message(), Err(RtmpError::MissingChunkHeader(5)));
+        assert_eq!(
+            decoder.next_message(),
+            Err(RtmpError::MissingChunkHeader(5))
+        );
     }
 
     #[test]
@@ -554,7 +570,10 @@ mod tests {
         wire.extend_from_slice(&[0u8; 128]);
         wire.extend_from_slice(&[0x06, 0, 0, 0, 0, 0, 200, 9, 1, 0, 0, 0]);
         decoder.push(&wire);
-        assert_eq!(decoder.next_message(), Err(RtmpError::HeaderInsideMessage(6)));
+        assert_eq!(
+            decoder.next_message(),
+            Err(RtmpError::HeaderInsideMessage(6))
+        );
     }
 
     #[test]
@@ -569,7 +588,10 @@ mod tests {
         decoder.push(&[0x05, 0, 0, 0, 0, 0, 1, 9, 1, 0, 0, 0, 0xff]);
         assert!(decoder.next_message().unwrap().is_some());
         assert!(decoder.next_message().unwrap().is_some());
-        assert_eq!(decoder.next_message(), Err(RtmpError::TooManyChunkStreams(2)));
+        assert_eq!(
+            decoder.next_message(),
+            Err(RtmpError::TooManyChunkStreams(2))
+        );
     }
 
     #[test]
@@ -644,7 +666,10 @@ mod tests {
                         Err(_) => break 'feed,
                     }
                 }
-                assert!(decoder.buffered() <= 17, "only an unfinished header may stay");
+                assert!(
+                    decoder.buffered() <= 17,
+                    "only an unfinished header may stay"
+                );
             }
             assert!(produced <= len + 1);
         }

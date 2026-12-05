@@ -16,7 +16,9 @@ fn program() -> String {
 fn base() -> Command {
     let mut command = Command::new(program());
     command
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+        .args(["-hide_banner", "-nostdin", "-y", "-loglevel"])
+        // うまくいかないときは FFMPEG_LOGLEVEL=debug で詳しい記録を出せる。
+        .arg(std::env::var("FFMPEG_LOGLEVEL").unwrap_or_else(|_| "error".to_owned()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -39,7 +41,16 @@ pub async fn generate_flv(path: &Path, seconds: u32) {
         .args(["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30"])
         .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"])
         .args(["-t", &seconds.to_string()])
-        .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-bf", "0"])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "30",
+            "-bf",
+            "0",
+        ])
         .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k"])
         .args(["-f", "flv"])
         .arg(path)

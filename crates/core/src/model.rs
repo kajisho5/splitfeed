@@ -118,7 +118,9 @@ impl DestinationConfig {
             return Err(ConfigError::Destination("id is empty"));
         }
         if self.host.is_empty() || self.host.contains(['/', '@', '?', '#', ' ']) {
-            return Err(ConfigError::Destination("host is empty or contains a forbidden character"));
+            return Err(ConfigError::Destination(
+                "host is empty or contains a forbidden character",
+            ));
         }
         if self.port == 0 {
             return Err(ConfigError::Destination("port is 0"));
@@ -139,7 +141,13 @@ impl DestinationConfig {
         } else {
             self.host.clone()
         };
-        format!("{}://{}:{}/{}", self.scheme.as_str(), host, self.port, self.app)
+        format!(
+            "{}://{}:{}/{}",
+            self.scheme.as_str(),
+            host,
+            self.port,
+            self.app
+        )
     }
 }
 
@@ -209,7 +217,9 @@ impl Limits {
             ));
         }
         if !(1.0..=60.0).contains(&secs(self.connect_timeout)) {
-            return Err(ConfigError::Limits("connect timeout must be 1 to 60 seconds"));
+            return Err(ConfigError::Limits(
+                "connect timeout must be 1 to 60 seconds",
+            ));
         }
         if !(1.0..=30.0).contains(&secs(self.write_timeout)) {
             return Err(ConfigError::Limits("write timeout must be 1 to 30 seconds"));
@@ -218,7 +228,9 @@ impl Limits {
             return Err(ConfigError::Limits("backoff max must be 1 to 300 seconds"));
         }
         if self.backoff_base.is_zero() || self.backoff_base > self.backoff_max {
-            return Err(ConfigError::Limits("backoff base must be greater than 0 and at most the max"));
+            return Err(ConfigError::Limits(
+                "backoff base must be greater than 0 and at most the max",
+            ));
         }
         if secs(self.drain_timeout) > 30.0 {
             return Err(ConfigError::Limits("drain timeout must be 0 to 30 seconds"));
@@ -443,7 +455,10 @@ mod tests {
     #[test]
     fn rejects_duplicate_inputs_and_keys() {
         let mut c = config();
-        c.inputs.push(InputConfig { id: InputId::Portrait, key: Secret::new("abc") });
+        c.inputs.push(InputConfig {
+            id: InputId::Portrait,
+            key: Secret::new("abc"),
+        });
         assert!(matches!(c.validate(), Err(ConfigError::Inputs(_))));
         c.inputs[1].key = Secret::new("xyz");
         assert_eq!(c.validate(), Ok(()));

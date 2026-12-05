@@ -92,15 +92,21 @@ fn take<'a>(buf: &mut &'a [u8], n: usize) -> Result<&'a [u8], RtmpError> {
 }
 
 fn read_u16(buf: &mut &[u8]) -> Result<u16, RtmpError> {
-    Ok(u16::from_be_bytes(take(buf, 2)?.try_into().expect("2 bytes")))
+    Ok(u16::from_be_bytes(
+        take(buf, 2)?.try_into().expect("2 bytes"),
+    ))
 }
 
 fn read_u32(buf: &mut &[u8]) -> Result<u32, RtmpError> {
-    Ok(u32::from_be_bytes(take(buf, 4)?.try_into().expect("4 bytes")))
+    Ok(u32::from_be_bytes(
+        take(buf, 4)?.try_into().expect("4 bytes"),
+    ))
 }
 
 fn read_f64(buf: &mut &[u8]) -> Result<f64, RtmpError> {
-    Ok(f64::from_be_bytes(take(buf, 8)?.try_into().expect("8 bytes")))
+    Ok(f64::from_be_bytes(
+        take(buf, 8)?.try_into().expect("8 bytes"),
+    ))
 }
 
 fn read_text(buf: &mut &[u8], len: usize) -> Result<String, RtmpError> {
@@ -251,7 +257,13 @@ mod tests {
                 "list",
                 Value::StrictArray(vec![Value::Number(1.0), Value::string("x")]),
             ),
-            ("when", Value::Date { millis: 1.0e12, timezone: 540 }),
+            (
+                "when",
+                Value::Date {
+                    millis: 1.0e12,
+                    timezone: 540,
+                },
+            ),
             ("long", Value::String("あ".repeat(30_000))),
         ]);
         let mut wire = Vec::new();
@@ -269,8 +281,8 @@ mod tests {
         assert_eq!(
             wire,
             [
-                0x02, 0x00, 0x07, b'c', b'o', b'n', b'n', b'e', b'c', b't', 0x00, 0x3f, 0xf0, 0,
-                0, 0, 0, 0, 0
+                0x02, 0x00, 0x07, b'c', b'o', b'n', b'n', b'e', b'c', b't', 0x00, 0x3f, 0xf0, 0, 0,
+                0, 0, 0, 0
             ]
         );
     }
@@ -279,7 +291,10 @@ mod tests {
     fn rejects_truncated_and_unknown() {
         assert!(decode_all(&[0x02, 0x00, 0x05, b'a']).is_err());
         assert!(decode_all(&[0x00, 1, 2, 3]).is_err());
-        assert_eq!(decode_all(&[0x11]), Err(RtmpError::AmfUnsupportedType(0x11)));
+        assert_eq!(
+            decode_all(&[0x11]),
+            Err(RtmpError::AmfUnsupportedType(0x11))
+        );
         assert!(decode_all(&[0x03, 0x00, 0x00, 0x08]).is_err());
         assert!(decode_all(&[0x0a, 0xff, 0xff, 0xff, 0xff, 0x05]).is_err());
     }

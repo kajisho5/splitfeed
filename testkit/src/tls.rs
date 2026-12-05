@@ -22,7 +22,8 @@ pub fn generate() -> TestTls {
     let issuer = Issuer::new(ca_params, ca_key);
 
     let server_key = KeyPair::generate().expect("server key");
-    let server_params = CertificateParams::new(vec!["localhost".to_owned()]).expect("server params");
+    let server_params =
+        CertificateParams::new(vec!["localhost".to_owned()]).expect("server params");
     let server_cert = server_params
         .signed_by(&server_key, &issuer)
         .expect("server certificate");

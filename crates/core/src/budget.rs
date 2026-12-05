@@ -138,13 +138,21 @@ mod tests {
         let budget = Budget::new(10);
         let held = budget.try_charge(Bytes::from(vec![0u8; 10])).unwrap();
         let deadline = Instant::now() + Duration::from_millis(50);
-        assert!(budget.charge_until(Bytes::from(vec![0u8; 5]), deadline).await.is_err());
+        assert!(
+            budget
+                .charge_until(Bytes::from(vec![0u8; 5]), deadline)
+                .await
+                .is_err()
+        );
 
         let waiter = {
             let budget = Arc::clone(&budget);
             tokio::spawn(async move {
                 let deadline = Instant::now() + Duration::from_secs(5);
-                budget.charge_until(Bytes::from(vec![0u8; 5]), deadline).await.is_ok()
+                budget
+                    .charge_until(Bytes::from(vec![0u8; 5]), deadline)
+                    .await
+                    .is_ok()
             })
         };
         tokio::time::sleep(Duration::from_millis(20)).await;

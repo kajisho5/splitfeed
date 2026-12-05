@@ -26,7 +26,11 @@ async fn relays_everything_unchanged_to_1_2_4_8_destinations() {
         let mut configs = Vec::new();
         for index in 0..count {
             let fake = FakeDestination::start().await;
-            configs.push(destination(&format!("d{index}"), fake.port(), InputId::Landscape));
+            configs.push(destination(
+                &format!("d{index}"),
+                fake.port(),
+                InputId::Landscape,
+            ));
             fakes.push(fake);
         }
         let harness = Harness::start(fast_limits(), configs).await;
@@ -50,14 +54,25 @@ async fn relays_everything_unchanged_to_1_2_4_8_destinations() {
             assert_eq!(sessions[0].key, format!("destination-key-d{index}"));
             assert!(harness.dest(&format!("d{index}")).sent_bytes > 0);
         }
-        assert_eq!(harness.input(InputId::Landscape).video_codec.as_deref(), Some("H.264"));
-        assert_eq!(harness.input(InputId::Landscape).video_codec_verified, Some(true));
-        assert_eq!(harness.input(InputId::Landscape).audio_codec.as_deref(), Some("AAC"));
+        assert_eq!(
+            harness.input(InputId::Landscape).video_codec.as_deref(),
+            Some("H.264")
+        );
+        assert_eq!(
+            harness.input(InputId::Landscape).video_codec_verified,
+            Some(true)
+        );
+        assert_eq!(
+            harness.input(InputId::Landscape).audio_codec.as_deref(),
+            Some("AAC")
+        );
 
         harness.relay.send(Command::StopRelay).unwrap();
         for fake in &fakes {
-            fake.wait_for("a clean end", PATIENCE, |s| s[0].ended_cleanly && s[0].closed)
-                .await;
+            fake.wait_for("a clean end", PATIENCE, |s| {
+                s[0].ended_cleanly && s[0].closed
+            })
+            .await;
         }
         harness
             .eventually("all payload memory to be released", || {
@@ -84,21 +99,33 @@ async fn destination_added_midway_starts_with_setup_then_keyframe() {
     let mut source = publisher(&harness, KEY_LANDSCAPE).await;
     harness.wait_dest("early", "live").await;
     source.preamble().await.unwrap();
-    source.frames(0, 25, 10, 1000, Some(Duration::from_millis(2))).await.unwrap();
+    source
+        .frames(0, 25, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
 
     harness
         .relay
-        .send(Command::UpsertDestination(destination("late", late.port(), InputId::Landscape)))
+        .send(Command::UpsertDestination(destination(
+            "late",
+            late.port(),
+            InputId::Landscape,
+        )))
         .unwrap();
     harness.wait_dest("late", "live").await;
-    source.frames(25, 40, 10, 1000, Some(Duration::from_millis(2))).await.unwrap();
+    source
+        .frames(25, 40, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
     let sent = source.unpublish().await.unwrap();
 
     wait_messages(&early, 0, sent.len()).await;
     assert_eq!(early.sessions()[0].messages, sent);
 
-    late.wait_for("the late session to end", PATIENCE, |s| !s.is_empty() && s[0].closed)
-        .await;
+    late.wait_for("the late session to end", PATIENCE, |s| {
+        !s.is_empty() && s[0].closed
+    })
+    .await;
     let received = late.sessions()[0].messages.clone();
     let start = assert_resumed(&received, &sent);
     assert!(start > 3, "the late destination must not receive the past");
@@ -140,11 +167,20 @@ async fn stalled_destination_is_cut_alone_and_recovers() {
     let mut frame = 0;
     let begun = Instant::now();
     while harness.dest("slow").overflow_count == 0 {
-        assert!(begun.elapsed() < PATIENCE, "the stalled destination was never cut");
-        source.frames(frame, 10, 30, 50_000, Some(Duration::from_millis(5))).await.unwrap();
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the stalled destination was never cut"
+        );
+        source
+            .frames(frame, 10, 30, 50_000, Some(Duration::from_millis(5)))
+            .await
+            .unwrap();
         frame += 10;
     }
-    source.frames(frame, 30, 30, 50_000, Some(Duration::from_millis(5))).await.unwrap();
+    source
+        .frames(frame, 30, 30, 50_000, Some(Duration::from_millis(5)))
+        .await
+        .unwrap();
     frame += 30;
 
     // 元気な配信先は全部受け取っている。遅れも小さい。
@@ -159,7 +195,10 @@ async fn stalled_destination_is_cut_alone_and_recovers() {
             .map(|(arrived, sent)| arrived.saturating_duration_since(*sent))
             .max()
             .unwrap();
-        assert!(worst < Duration::from_secs(1), "a healthy destination lagged {worst:?}");
+        assert!(
+            worst < Duration::from_secs(1),
+            "a healthy destination lagged {worst:?}"
+        );
     }
     for id in ["a", "b"] {
         let view = harness.dest(id);
@@ -170,8 +209,16 @@ async fn stalled_destination_is_cut_alone_and_recovers() {
     // 止まった配信先は、過負荷として記録されている（通信障害や認証エラーとは別の理由）。
     let overloaded = harness.wait_event("destination_overloaded").await;
     assert_eq!(overloaded.destination.as_deref(), Some("slow"));
-    assert!(overloaded.detail.starts_with("queue_age_exceeded"), "{}", overloaded.detail);
-    assert_eq!(harness.dest("slow").queue_bytes, 0, "its queue was released");
+    assert!(
+        overloaded.detail.starts_with("queue_age_exceeded"),
+        "{}",
+        overloaded.detail
+    );
+    assert_eq!(
+        harness.dest("slow").queue_bytes,
+        0,
+        "its queue was released"
+    );
 
     // 読み始めたら、入り直して、設定のあとキーフレームから続きを受け取る。
     stalled.set_stall(false);
@@ -181,10 +228,15 @@ async fn stalled_destination_is_cut_alone_and_recovers() {
             harness.dest("slow").state == "live" && stalled.sessions().len() > sessions_before
         })
         .await;
-    source.frames(frame, 60, 30, 2000, Some(Duration::from_millis(2))).await.unwrap();
+    source
+        .frames(frame, 60, 30, 2000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
     let sent = source.unpublish().await.unwrap();
     stalled
-        .wait_for("the resumed session to end", PATIENCE, |s| s.last().is_some_and(|s| s.closed))
+        .wait_for("the resumed session to end", PATIENCE, |s| {
+            s.last().is_some_and(|s| s.closed)
+        })
         .await;
     let resumed = stalled.sessions().last().unwrap().messages.clone();
     assert_resumed(&resumed, &sent);
@@ -222,12 +274,22 @@ async fn byte_limit_cuts_only_the_slow_destination() {
     let mut frame = 0;
     let begun = Instant::now();
     while harness.dest("slow").overflow_count == 0 {
-        assert!(begun.elapsed() < PATIENCE, "the stalled destination was never cut");
-        source.frames(frame, 10, 30, 100_000, Some(Duration::from_millis(2))).await.unwrap();
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the stalled destination was never cut"
+        );
+        source
+            .frames(frame, 10, 30, 100_000, Some(Duration::from_millis(2)))
+            .await
+            .unwrap();
         frame += 10;
     }
     let overloaded = harness.wait_event("destination_overloaded").await;
-    assert!(overloaded.detail.starts_with("queue_bytes_exceeded"), "{}", overloaded.detail);
+    assert!(
+        overloaded.detail.starts_with("queue_bytes_exceeded"),
+        "{}",
+        overloaded.detail
+    );
     assert!(harness.relay.snapshot_now().memory.payload_bytes <= 1024 * 1024 + 512 * 1024);
 
     wait_messages(&healthy, 0, source.sent.len()).await;
@@ -267,7 +329,10 @@ async fn rejected_key_needs_attention_and_is_not_retried() {
     assert!(!snapshot.contains(KEY_LANDSCAPE) && !events.contains(KEY_LANDSCAPE));
 
     fake.set_reject_publish(false);
-    harness.relay.send(Command::RetryDestination("d".into())).unwrap();
+    harness
+        .relay
+        .send(Command::RetryDestination("d".into()))
+        .unwrap();
     harness.wait_dest("d", "live").await;
     assert_eq!(fake.connection_count(), 2);
     source.preamble().await.unwrap();
@@ -302,10 +367,15 @@ async fn refused_connection_backs_off_and_recovers() {
     .await;
     let mut source = publisher(&harness, KEY_LANDSCAPE).await;
     harness
-        .eventually("three failed attempts", || harness.dest("d").reconnects >= 3)
+        .eventually("three failed attempts", || {
+            harness.dest("d").reconnects >= 3
+        })
         .await;
     let view = harness.dest("d");
-    assert_eq!(view.last_error.as_ref().map(|e| e.code), Some(ReasonCode::ConnectFailed));
+    assert_eq!(
+        view.last_error.as_ref().map(|e| e.code),
+        Some(ReasonCode::ConnectFailed)
+    );
     assert!(matches!(view.state, "backoff" | "connecting"));
     if view.state == "backoff" {
         assert!(view.attempt.unwrap() >= 3);
@@ -353,30 +423,52 @@ async fn dropped_destination_reconnects_and_resumes_at_keyframe() {
     harness.wait_dest("steady", "live").await;
     harness.wait_dest("flaky", "live").await;
     source.preamble().await.unwrap();
-    source.frames(0, 30, 10, 1000, Some(Duration::from_millis(2))).await.unwrap();
+    source
+        .frames(0, 30, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
     wait_messages(&flaky, 0, 10).await;
 
     flaky.disconnect_all();
     let mut frame = 30;
     let begun = Instant::now();
     while flaky.sessions().len() < 2 || harness.dest("flaky").state != "live" {
-        assert!(begun.elapsed() < PATIENCE, "the dropped destination never came back");
-        source.frames(frame, 5, 10, 1000, Some(Duration::from_millis(2))).await.unwrap();
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the dropped destination never came back"
+        );
+        source
+            .frames(frame, 5, 10, 1000, Some(Duration::from_millis(2)))
+            .await
+            .unwrap();
         frame += 5;
     }
-    source.frames(frame, 40, 10, 1000, Some(Duration::from_millis(2))).await.unwrap();
+    source
+        .frames(frame, 40, 10, 1000, Some(Duration::from_millis(2)))
+        .await
+        .unwrap();
     let sent = source.unpublish().await.unwrap();
 
     wait_messages(&steady, 0, sent.len()).await;
-    assert_eq!(steady.sessions()[0].messages, sent, "the other destination saw no gap");
+    assert_eq!(
+        steady.sessions()[0].messages,
+        sent,
+        "the other destination saw no gap"
+    );
     assert_eq!(harness.dest("steady").reconnects, 0);
 
     flaky
-        .wait_for("the second session to end", PATIENCE, |s| s.len() == 2 && s[1].closed)
+        .wait_for("the second session to end", PATIENCE, |s| {
+            s.len() == 2 && s[1].closed
+        })
         .await;
     let sessions = flaky.sessions();
     let first = &sessions[0].messages;
-    assert_eq!(first[..], sent[..first.len()], "before the drop: a prefix of what was sent");
+    assert_eq!(
+        first[..],
+        sent[..first.len()],
+        "before the drop: a prefix of what was sent"
+    );
     let start = assert_resumed(&sessions[1].messages, &sent);
     assert!(start >= first.len(), "nothing is delivered twice");
     assert_eq!(harness.dest("flaky").reconnects, 1);
@@ -406,7 +498,9 @@ async fn input_loss_keeps_destinations_during_grace_then_closes_them() {
     wait_messages(&fake, 0, expected.len()).await;
     drop(first);
 
-    harness.wait_input(InputId::Landscape, "waiting_reconnect").await;
+    harness
+        .wait_input(InputId::Landscape, "waiting_reconnect")
+        .await;
     assert_eq!(harness.dest("d").state, "live");
     assert_eq!(
         harness.input(InputId::Landscape).last_end_reason,
@@ -419,13 +513,19 @@ async fn input_loss_keeps_destinations_during_grace_then_closes_them() {
     second.frames(0, 20, 10, 800, None).await.unwrap();
     expected.extend(second.sent.iter().cloned());
     wait_messages(&fake, 0, expected.len()).await;
-    assert_eq!(fake.connection_count(), 1, "the destination connection was kept");
+    assert_eq!(
+        fake.connection_count(),
+        1,
+        "the destination connection was kept"
+    );
     assert_eq!(fake.sessions()[0].messages, expected);
     assert_eq!(harness.dest("d").reconnects, 0);
 
     // 今度は戻らない。待ち時間（1.5秒）が過ぎたら、配信先を確実に閉じる。
     second.unpublish().await.unwrap();
-    harness.wait_input(InputId::Landscape, "waiting_reconnect").await;
+    harness
+        .wait_input(InputId::Landscape, "waiting_reconnect")
+        .await;
     let lost_at = Instant::now();
     harness.wait_input(InputId::Landscape, "idle").await;
     assert!(lost_at.elapsed() >= Duration::from_millis(1200));
@@ -503,15 +603,25 @@ async fn two_inputs_go_to_the_destinations_that_chose_them() {
     .await;
     let mut landscape = publisher(&harness, KEY_LANDSCAPE).await;
     harness.wait_dest("wide", "live").await;
-    assert_eq!(harness.dest("tall").state, "idle", "its input has not started");
+    assert_eq!(
+        harness.dest("tall").state,
+        "idle",
+        "its input has not started"
+    );
     let mut portrait = publisher(&harness, KEY_PORTRAIT).await;
     harness.wait_dest("tall", "live").await;
 
     landscape.preamble().await.unwrap();
     portrait.preamble().await.unwrap();
     for round in 0..5 {
-        landscape.frames(round * 10, 10, 10, 1500, None).await.unwrap();
-        portrait.frames(round * 10, 10, 10, 700, None).await.unwrap();
+        landscape
+            .frames(round * 10, 10, 10, 1500, None)
+            .await
+            .unwrap();
+        portrait
+            .frames(round * 10, 10, 10, 700, None)
+            .await
+            .unwrap();
     }
     wait_messages(&wide, 0, landscape.sent.len()).await;
     wait_messages(&tall, 0, portrait.sent.len()).await;
@@ -575,7 +685,10 @@ async fn global_budget_sheds_the_longest_waiting_destination() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     assert!(peak <= BUDGET, "payload memory reached {peak}");
-    assert!(peak > BUDGET / 2, "the budget was actually under pressure ({peak})");
+    assert!(
+        peak > BUDGET / 2,
+        "the budget was actually under pressure ({peak})"
+    );
 
     let shed = harness
         .relay
@@ -583,7 +696,11 @@ async fn global_budget_sheds_the_longest_waiting_destination() {
         .into_iter()
         .find(|e| e.code == "destination_shed_for_budget")
         .unwrap();
-    assert_eq!(shed.destination.as_deref(), Some("first"), "the longest wait goes first");
+    assert_eq!(
+        shed.destination.as_deref(),
+        Some("first"),
+        "the longest wait goes first"
+    );
     harness
         .eventually("the shed destination to report the reason", || {
             harness.dest("first").last_error.map(|e| e.code) == Some(ReasonCode::GlobalMemoryBudget)
@@ -617,15 +734,25 @@ async fn stop_closes_everything_and_start_works_again() {
             !harness.relay.snapshot_now().relay.accepting
         })
         .await;
-    fake.wait_for("a clean end", PATIENCE, |s| s[0].ended_cleanly && s[0].closed)
-        .await;
+    fake.wait_for("a clean end", PATIENCE, |s| {
+        s[0].ended_cleanly && s[0].closed
+    })
+    .await;
     harness.wait_dest("d", "idle").await;
     let received = fake.sessions()[0].messages.clone();
-    assert_eq!(received[..], source.sent[..received.len()], "an unbroken prefix");
+    assert_eq!(
+        received[..],
+        source.sent[..received.len()],
+        "an unbroken prefix"
+    );
     assert_eq!(harness.input(InputId::Landscape).state, "idle");
     assert_eq!(harness.relay.snapshot_now().memory.payload_bytes, 0);
     // 受付を止めているあいだは、つなげない。
-    assert!(Publisher::connect(harness.ingest, APP, KEY_LANDSCAPE).await.is_err());
+    assert!(
+        Publisher::connect(harness.ingest, APP, KEY_LANDSCAPE)
+            .await
+            .is_err()
+    );
 
     harness.relay.send(Command::StartRelay).unwrap();
     harness
@@ -639,7 +766,8 @@ async fn stop_closes_everything_and_start_works_again() {
     wait_messages(&fake, 1, 3).await;
     assert_eq!(fake.sessions()[1].messages, again.sent);
     harness.relay.shutdown().await;
-    fake.wait_for("the connection to close", PATIENCE, |s| s[1].closed).await;
+    fake.wait_for("the connection to close", PATIENCE, |s| s[1].closed)
+        .await;
     fake.stop().await;
 }
 
@@ -707,9 +835,12 @@ async fn rtmps_always_verifies_the_certificate() {
 
     // 認証局を信頼していない場合
     let sessions_before = fake.sessions().len();
-    let harness =
-        Harness::start_with_roots(fast_limits(), vec![config.clone()], rustls::RootCertStore::empty())
-            .await;
+    let harness = Harness::start_with_roots(
+        fast_limits(),
+        vec![config.clone()],
+        rustls::RootCertStore::empty(),
+    )
+    .await;
     let _source = publisher(&harness, KEY_LANDSCAPE).await;
     harness.wait_dest("secure", "needs_attention").await;
     assert_eq!(
@@ -717,7 +848,11 @@ async fn rtmps_always_verifies_the_certificate() {
         Some(ReasonCode::TlsCertificateInvalid)
     );
     tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(harness.dest("secure").reconnects, 0, "not retried automatically");
+    assert_eq!(
+        harness.dest("secure").reconnects,
+        0,
+        "not retried automatically"
+    );
     assert_eq!(fake.sessions().len(), sessions_before, "nothing was sent");
     harness.relay.shutdown().await;
 
@@ -749,7 +884,10 @@ async fn unverified_codec_cannot_join_midway() {
     harness.wait_dest("early", "live").await;
     source.metadata().await.unwrap();
     for frame in 0..20u32 {
-        source.hevc_video(frame * 33, frame % 10 == 0, 900).await.unwrap();
+        source
+            .hevc_video(frame * 33, frame % 10 == 0, 900)
+            .await
+            .unwrap();
         source.audio(frame * 33, 100).await.unwrap();
     }
     wait_messages(&early, 0, source.sent.len()).await;
@@ -760,12 +898,22 @@ async fn unverified_codec_cannot_join_midway() {
 
     harness
         .relay
-        .send(Command::UpsertDestination(destination("late", late.port(), InputId::Landscape)))
+        .send(Command::UpsertDestination(destination(
+            "late",
+            late.port(),
+            InputId::Landscape,
+        )))
         .unwrap();
     harness.wait_dest("late", "needs_resync").await;
-    assert_eq!(harness.dest("late").reason, Some(ReasonCode::CodecUnverified));
+    assert_eq!(
+        harness.dest("late").reason,
+        Some(ReasonCode::CodecUnverified)
+    );
     for frame in 20..40u32 {
-        source.hevc_video(frame * 33, frame % 10 == 0, 900).await.unwrap();
+        source
+            .hevc_video(frame * 33, frame % 10 == 0, 900)
+            .await
+            .unwrap();
     }
     wait_messages(&early, 0, source.sent.len()).await;
     assert!(late.sessions().iter().all(|s| s.messages.is_empty()));
@@ -783,10 +931,16 @@ async fn bad_input_ends_only_that_input() {
         max_message_size: 64 * 1024,
         ..fast_limits()
     };
-    let harness = Harness::start(limits, vec![destination("d", fake.port(), InputId::Landscape)]).await;
+    let harness = Harness::start(
+        limits,
+        vec![destination("d", fake.port(), InputId::Landscape)],
+    )
+    .await;
 
     // RTMP ではないバイト列
-    let mut garbage = tokio::net::TcpStream::connect(harness.ingest).await.unwrap();
+    let mut garbage = tokio::net::TcpStream::connect(harness.ingest)
+        .await
+        .unwrap();
     garbage.write_all(&[0x47; 4000]).await.unwrap();
     harness
         .eventually("the garbage connection to be dropped", || {
@@ -801,7 +955,9 @@ async fn bad_input_ends_only_that_input() {
     source.frames(0, 5, 5, 1000, None).await.unwrap();
     let good = source.sent.len();
     source.video(200, false, 100_000).await.unwrap();
-    harness.wait_input(InputId::Landscape, "waiting_reconnect").await;
+    harness
+        .wait_input(InputId::Landscape, "waiting_reconnect")
+        .await;
     assert_eq!(
         harness.input(InputId::Landscape).last_end_reason,
         Some("message_too_large")
@@ -812,7 +968,11 @@ async fn bad_input_ends_only_that_input() {
         .into_iter()
         .find(|e| e.code == "input_message_too_large")
         .expect("the reason is recorded");
-    assert!(event.detail.contains("exceeds the limit of 65536 bytes"), "{}", event.detail);
+    assert!(
+        event.detail.contains("exceeds the limit of 65536 bytes"),
+        "{}",
+        event.detail
+    );
     wait_messages(&fake, 0, good).await;
     assert_eq!(fake.sessions()[0].messages, source.sent[..good]);
 
@@ -882,7 +1042,11 @@ async fn destinations_can_be_added_replaced_disabled_and_removed() {
     // 9件目は断る。
     harness
         .relay
-        .send(Command::UpsertDestination(destination("d8", fake.port(), InputId::Landscape)))
+        .send(Command::UpsertDestination(destination(
+            "d8",
+            fake.port(),
+            InputId::Landscape,
+        )))
         .unwrap();
     harness
         .eventually("the ninth destination to be rejected", || {
@@ -893,7 +1057,12 @@ async fn destinations_can_be_added_replaced_disabled_and_removed() {
     // 形の正しくない設定は、送る前に断る。
     let mut broken = destination("d0", fake.port(), InputId::Landscape);
     broken.host = String::new();
-    assert!(harness.relay.send(Command::UpsertDestination(broken)).is_err());
+    assert!(
+        harness
+            .relay
+            .send(Command::UpsertDestination(broken))
+            .is_err()
+    );
 
     let mut source = publisher(&harness, KEY_LANDSCAPE).await;
     for i in 0..8 {
@@ -904,10 +1073,16 @@ async fn destinations_can_be_added_replaced_disabled_and_removed() {
     // 置き換え：d0 の行き先を変える。前の接続は終了を知らせて閉じる。
     harness
         .relay
-        .send(Command::UpsertDestination(destination("d0", other.port(), InputId::Landscape)))
+        .send(Command::UpsertDestination(destination(
+            "d0",
+            other.port(),
+            InputId::Landscape,
+        )))
         .unwrap();
     other
-        .wait_for("the replaced destination to connect", PATIENCE, |s| !s.is_empty())
+        .wait_for("the replaced destination to connect", PATIENCE, |s| {
+            !s.is_empty()
+        })
         .await;
     harness.wait_dest("d0", "live").await;
     fake.wait_for("the old connection to end cleanly", PATIENCE, |s| {
@@ -918,11 +1093,17 @@ async fn destinations_can_be_added_replaced_disabled_and_removed() {
     // 無効：d1 を無効にする。
     let mut disabled = destination("d1", fake.port(), InputId::Landscape);
     disabled.enabled = false;
-    harness.relay.send(Command::UpsertDestination(disabled)).unwrap();
+    harness
+        .relay
+        .send(Command::UpsertDestination(disabled))
+        .unwrap();
     harness.wait_dest("d1", "disabled").await;
 
     // 削除：d2 を外す。
-    harness.relay.send(Command::RemoveDestination("d2".into())).unwrap();
+    harness
+        .relay
+        .send(Command::RemoveDestination("d2".into()))
+        .unwrap();
     harness
         .eventually("the removed destination to disappear", || {
             harness.relay.snapshot_now().destinations.len() == 7

@@ -305,7 +305,9 @@ impl Slot {
                     inner.video_header = Some(Arc::clone(&message));
                 }
                 if regressed(inner.last_video_ts, message.timestamp_ms) {
-                    self.counters.timestamp_regressions.fetch_add(1, Ordering::Relaxed);
+                    self.counters
+                        .timestamp_regressions
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 inner.last_video_ts = Some(message.timestamp_ms);
             }
@@ -315,7 +317,9 @@ impl Slot {
                     inner.audio_header = Some(Arc::clone(&message));
                 }
                 if regressed(inner.last_audio_ts, message.timestamp_ms) {
-                    self.counters.timestamp_regressions.fetch_add(1, Ordering::Relaxed);
+                    self.counters
+                        .timestamp_regressions
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 inner.last_audio_ts = Some(message.timestamp_ms);
             }
@@ -476,7 +480,15 @@ mod tests {
             })
         }
 
-        fn video(&mut self, slot: &Slot, tag: u8, at_ms: u64, key: bool, header: bool, codec: VideoCodec) {
+        fn video(
+            &mut self,
+            slot: &Slot,
+            tag: u8,
+            at_ms: u64,
+            key: bool,
+            header: bool,
+            codec: VideoCodec,
+        ) {
             let message = self.make(MessageKind::Video, tag, at_ms);
             slot.publish(
                 message,
@@ -501,7 +513,12 @@ mod tests {
 
         fn metadata(&mut self, slot: &Slot, tag: u8, at_ms: u64) {
             let message = self.make(MessageKind::Metadata, tag, at_ms);
-            slot.publish(message, Detail::Metadata { describes_stream: true });
+            slot.publish(
+                message,
+                Detail::Metadata {
+                    describes_stream: true,
+                },
+            );
         }
     }
 
@@ -566,7 +583,10 @@ mod tests {
         let much_later = feed.start + Duration::from_secs(600);
         slot.attach("a", Arc::clone(&q), much_later).unwrap();
         assert_eq!(q.check_age(much_later + Duration::from_millis(100)), None);
-        assert_eq!(q.stats(much_later + Duration::from_millis(100)).oldest_age, Duration::from_millis(100));
+        assert_eq!(
+            q.stats(much_later + Duration::from_millis(100)).oldest_age,
+            Duration::from_millis(100)
+        );
         assert_eq!(drain(&q), vec![1]);
     }
 
@@ -631,7 +651,10 @@ mod tests {
         assert_eq!(slot.view().state, InputState::WaitingReconnect);
         assert_eq!(
             *slot.phase().borrow(),
-            Phase::Active { epoch: first, generation: 0 }
+            Phase::Active {
+                epoch: first,
+                generation: 0
+            }
         );
 
         let second = slot.begin_session().unwrap();
@@ -646,7 +669,10 @@ mod tests {
         assert_eq!(slot.view().state, InputState::Idle);
         assert_eq!(*slot.phase().borrow(), Phase::Idle);
         assert_eq!(feed.budget.used(), 0, "saved setup is released");
-        assert_eq!(slot.attach("a", queue(), feed.start), Err(AttachError::NoInput));
+        assert_eq!(
+            slot.attach("a", queue(), feed.start),
+            Err(AttachError::NoInput)
+        );
         slot.begin_session().unwrap();
         assert!(matches!(
             *slot.phase().borrow(),

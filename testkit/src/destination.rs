@@ -66,7 +66,9 @@ impl FakeDestination {
     }
 
     async fn start_with(addr: SocketAddr, tls: Option<TlsAcceptor>) -> Self {
-        let listener = TcpListener::bind(addr).await.expect("bind fake destination");
+        let listener = TcpListener::bind(addr)
+            .await
+            .expect("bind fake destination");
         let addr = listener.local_addr().expect("local address");
         let state = Arc::new(State::default());
         let cancel = CancellationToken::new();
@@ -259,7 +261,9 @@ where
                             framed.send_command(0, &rejection).await?;
                             return Ok(());
                         }
-                        framed.send_control_u32(type_id::WINDOW_ACK_SIZE, 2_500_000).await?;
+                        framed
+                            .send_control_u32(type_id::WINDOW_ACK_SIZE, 2_500_000)
+                            .await?;
                         framed
                             .send(
                                 CSID_CONTROL,

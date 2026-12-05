@@ -109,14 +109,25 @@ impl Publisher {
     }
 
     /// 好きな中身のメッセージを1つ送る。
-    pub async fn send(&mut self, message_type: u8, timestamp: u32, payload: Vec<u8>) -> std::io::Result<()> {
+    pub async fn send(
+        &mut self,
+        message_type: u8,
+        timestamp: u32,
+        payload: Vec<u8>,
+    ) -> std::io::Result<()> {
         let chunk_stream = match message_type {
             type_id::VIDEO => CSID_VIDEO,
             type_id::AUDIO => CSID_AUDIO,
             _ => CSID_DATA,
         };
         self.framed
-            .send(chunk_stream, message_type, self.stream_id, timestamp, &payload)
+            .send(
+                chunk_stream,
+                message_type,
+                self.stream_id,
+                timestamp,
+                &payload,
+            )
             .await?;
         self.sent.push(Recorded {
             type_id: message_type,
@@ -166,18 +177,29 @@ impl Publisher {
 
     /// AAC の設定（シーケンスヘッダー）。
     pub async fn audio_header(&mut self, timestamp: u32) -> std::io::Result<()> {
-        self.send(type_id::AUDIO, timestamp, vec![0xaf, 0x00, 0x12, 0x10]).await
+        self.send(type_id::AUDIO, timestamp, vec![0xaf, 0x00, 0x12, 0x10])
+            .await
     }
 
     /// H.264 の絵1枚。
-    pub async fn video(&mut self, timestamp: u32, keyframe: bool, size: usize) -> std::io::Result<()> {
+    pub async fn video(
+        &mut self,
+        timestamp: u32,
+        keyframe: bool,
+        size: usize,
+    ) -> std::io::Result<()> {
         let first = if keyframe { 0x17 } else { 0x27 };
         let payload = self.filler(&[first, 0x01, 0, 0, 0], size);
         self.send(type_id::VIDEO, timestamp, payload).await
     }
 
     /// Enhanced RTMP の書き方の HEVC の絵1枚（キーフレームの見分けを確認できていない方式）。
-    pub async fn hevc_video(&mut self, timestamp: u32, keyframe: bool, size: usize) -> std::io::Result<()> {
+    pub async fn hevc_video(
+        &mut self,
+        timestamp: u32,
+        keyframe: bool,
+        size: usize,
+    ) -> std::io::Result<()> {
         let first = if keyframe { 0x91 } else { 0xa1 };
         let payload = self.filler(&[first, b'h', b'v', b'c', b'1'], size);
         self.send(type_id::VIDEO, timestamp, payload).await
@@ -235,8 +257,13 @@ async fn next_command(framed: &mut Framed<TcpStream>) -> Result<Command, Publish
         let Some(message) = framed.read_message().await? else {
             return Err(PublishError::Closed);
         };
-        if matches!(message.type_id, type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3) {
-            return Ok(Command::decode(message.type_id, &message.payload).map_err(SessionError::from)?);
+        if matches!(
+            message.type_id,
+            type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3
+        ) {
+            return Ok(
+                Command::decode(message.type_id, &message.payload).map_err(SessionError::from)?
+            );
         }
     }
 }

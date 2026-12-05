@@ -128,10 +128,9 @@ impl DestQueue {
                 return Push::Closed;
             }
             let len = message.payload.len() as u64;
-            let too_old = inner
-                .items
-                .front()
-                .is_some_and(|(queued_at, _)| now.saturating_duration_since(*queued_at) > self.max_age);
+            let too_old = inner.items.front().is_some_and(|(queued_at, _)| {
+                now.saturating_duration_since(*queued_at) > self.max_age
+            });
             if too_old {
                 inner.overflow(Overflow::Age);
                 Push::Overflowed(Overflow::Age)

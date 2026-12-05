@@ -7,8 +7,22 @@ fn dependency_tree_has_no_media_codecs() {
     let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
         .expect("read Cargo.lock");
     let forbidden = [
-        "ffmpeg", "libav", "gstreamer", "openh264", "x264", "x265", "rav1e", "dav1d", "libvpx",
-        "vpx", "fdk-aac", "symphonia", "opus", "mp4parse", "h264-reader", "less-avc",
+        "ffmpeg",
+        "libav",
+        "gstreamer",
+        "openh264",
+        "x264",
+        "x265",
+        "rav1e",
+        "dav1d",
+        "libvpx",
+        "vpx",
+        "fdk-aac",
+        "symphonia",
+        "opus",
+        "mp4parse",
+        "h264-reader",
+        "less-avc",
     ];
     let names: Vec<&str> = lock
         .lines()

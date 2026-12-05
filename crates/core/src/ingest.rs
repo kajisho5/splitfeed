@@ -63,7 +63,8 @@ pub(crate) async fn run(listener: TcpListener, ctx: Arc<Ctx>, cancel: Cancellati
     drop(listener);
     while let Some(finished) = connections.join_next().await {
         if let Err(error) = finished {
-            ctx.events.record("input_task_failed", None, None, error.to_string());
+            ctx.events
+                .record("input_task_failed", None, None, error.to_string());
         }
     }
 }
@@ -83,17 +84,29 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
         Ok(Ok(Some(candidate))) => candidate,
         Ok(Ok(None)) => return,
         Ok(Err(error)) => {
-            ctx.events.record("input_setup_failed", None, None, error.to_string());
+            ctx.events
+                .record("input_setup_failed", None, None, error.to_string());
             return;
         }
         Err(_) => {
-            ctx.events.record("input_setup_failed", None, None, "timed out");
+            ctx.events
+                .record("input_setup_failed", None, None, "timed out");
             return;
         }
     };
 
-    let Some(input) = ctx.config.inputs.iter().find(|input| input.key.matches(&key)) else {
-        ctx.events.record("input_refused", None, None, "the key does not match any input");
+    let Some(input) = ctx
+        .config
+        .inputs
+        .iter()
+        .find(|input| input.key.matches(&key))
+    else {
+        ctx.events.record(
+            "input_refused",
+            None,
+            None,
+            "the key does not match any input",
+        );
         refuse(&mut framed, &ctx, "The stream key does not match.").await;
         return;
     };
@@ -115,7 +128,8 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
         reason = publish(&mut framed, slot, &ctx) => reason,
     };
     drop(framed);
-    ctx.events.record("input_lost", Some(input.id), None, reason);
+    ctx.events
+        .record("input_lost", Some(input.id), None, reason);
     let epoch = slot.input_lost(reason);
 
     // 同じ入力の入り直しを待つ。そのあいだ、配信先との接続は保つ。
@@ -148,7 +162,12 @@ async fn refuse(framed: &mut Framed<TcpStream>, ctx: &Ctx, description: &str) {
             ]),
         ],
     );
-    match timeout(Duration::from_secs(1), framed.send_command(STREAM_ID, &status)).await {
+    match timeout(
+        Duration::from_secs(1),
+        framed.send_command(STREAM_ID, &status),
+    )
+    .await
+    {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
             ctx.events
@@ -182,7 +201,10 @@ async fn negotiate(mut stream: TcpStream, ctx: &Ctx) -> Result<Option<Candidate>
             return Ok(None);
         };
         framed.ack_if_due().await?;
-        if !matches!(message.type_id, type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3) {
+        if !matches!(
+            message.type_id,
+            type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3
+        ) {
             continue;
         }
         let command = Command::decode(message.type_id, &message.payload)?;
@@ -340,14 +362,18 @@ async fn publish(framed: &mut Framed<TcpStream>, slot: &Slot, ctx: &Ctx) -> &'st
             type_id::VIDEO => match message::inspect_video(&message.payload) {
                 Some(info) => (MessageKind::Video, Detail::Video(info)),
                 None => {
-                    slot.counters.ignored_messages.fetch_add(1, Ordering::Relaxed);
+                    slot.counters
+                        .ignored_messages
+                        .fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
             },
             type_id::AUDIO => match message::inspect_audio(&message.payload) {
                 Some(info) => (MessageKind::Audio, Detail::Audio(info)),
                 None => {
-                    slot.counters.ignored_messages.fetch_add(1, Ordering::Relaxed);
+                    slot.counters
+                        .ignored_messages
+                        .fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
             },
@@ -381,7 +407,9 @@ async fn publish(framed: &mut Framed<TcpStream>, slot: &Slot, ctx: &Ctx) -> &'st
             }
             _ => {
                 // 中継しない種別（共有オブジェクト、まとめ送りなど）。
-                slot.counters.ignored_messages.fetch_add(1, Ordering::Relaxed);
+                slot.counters
+                    .ignored_messages
+                    .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
         };
@@ -397,7 +425,9 @@ async fn publish(framed: &mut Framed<TcpStream>, slot: &Slot, ctx: &Ctx) -> &'st
             return "global_memory_budget_exhausted";
         };
         let seq = slot.counters.messages.fetch_add(1, Ordering::Relaxed);
-        slot.counters.received_bytes.fetch_add(len, Ordering::Relaxed);
+        slot.counters
+            .received_bytes
+            .fetch_add(len, Ordering::Relaxed);
         slot.counters
             .last_message_unix_ms
             .store(unix_ms(SystemTime::now()), Ordering::Relaxed);

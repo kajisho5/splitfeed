@@ -30,7 +30,9 @@ mod tests {
 
     #[test]
     fn doubles_until_the_cap() {
-        let secs: Vec<u64> = (1..=8).map(|a| base_delay(a, BASE, MAX).as_secs()).collect();
+        let secs: Vec<u64> = (1..=8)
+            .map(|a| base_delay(a, BASE, MAX).as_secs())
+            .collect();
         assert_eq!(secs, vec![1, 2, 4, 8, 16, 30, 30, 30]);
         assert_eq!(base_delay(0, BASE, MAX), BASE);
         assert_eq!(base_delay(u32::MAX, BASE, MAX), MAX);

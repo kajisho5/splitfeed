@@ -16,7 +16,8 @@ pub fn parse(data: &[u8]) -> Result<Vec<Recorded>, String> {
         let Some(head) = data.get(at..at + 11) else {
             return Err(format!("truncated tag header at byte {at}"));
         };
-        let size = (usize::from(head[1]) << 16) | (usize::from(head[2]) << 8) | usize::from(head[3]);
+        let size =
+            (usize::from(head[1]) << 16) | (usize::from(head[2]) << 8) | usize::from(head[3]);
         let timestamp = (u32::from(head[7]) << 24)
             | (u32::from(head[4]) << 16)
             | (u32::from(head[5]) << 8)
@@ -41,7 +42,10 @@ mod tests {
     #[test]
     fn reads_tags_with_extended_timestamps() {
         let mut file = b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00".to_vec();
-        for (kind, timestamp, body) in [(9u8, 5u32, &[0x17u8, 1][..]), (8, 0x0123_4567, &[0xaf, 1, 9][..])] {
+        for (kind, timestamp, body) in [
+            (9u8, 5u32, &[0x17u8, 1][..]),
+            (8, 0x0123_4567, &[0xaf, 1, 9][..]),
+        ] {
             file.push(kind);
             file.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
             file.extend_from_slice(&timestamp.to_be_bytes()[1..]);

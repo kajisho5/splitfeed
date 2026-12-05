@@ -18,9 +18,7 @@ use crate::fanout::{Fanout, InputState};
 use crate::ingest;
 use crate::model::{ConfigError, DestinationConfig, DestinationState, RelayConfig};
 use crate::queue::DestQueue;
-use crate::snapshot::{
-    DestinationView, InputView, LastError, MemoryView, RelayView, Snapshot,
-};
+use crate::snapshot::{DestinationView, InputView, LastError, MemoryView, RelayView, Snapshot};
 use crate::worker::{self, DestShared};
 
 /// 状態の写しを書き出す間隔。
@@ -254,7 +252,10 @@ impl Relay {
         }
         for (index, destination) in destinations.iter().enumerate() {
             destination.validate()?;
-            if destinations[..index].iter().any(|other| other.id == destination.id) {
+            if destinations[..index]
+                .iter()
+                .any(|other| other.id == destination.id)
+            {
                 return Err(ConfigError::Destination("the same id is listed twice"));
             }
         }
@@ -479,11 +480,8 @@ impl Supervisor {
         match TcpListener::bind(address).await {
             Ok(listener) => {
                 let cancel = CancellationToken::new();
-                let task = tokio::spawn(ingest::run(
-                    listener,
-                    Arc::clone(&self.ctx),
-                    cancel.clone(),
-                ));
+                let task =
+                    tokio::spawn(ingest::run(listener, Arc::clone(&self.ctx), cancel.clone()));
                 self.ingest = Some((cancel, task));
                 *self.ctx.ingest.lock().expect("ingest lock") = IngestStatus {
                     accepting: true,
@@ -524,11 +522,7 @@ impl Supervisor {
     }
 }
 
-async fn tick(
-    ctx: Arc<Ctx>,
-    snapshots: watch::Sender<Arc<Snapshot>>,
-    cancel: CancellationToken,
-) {
+async fn tick(ctx: Arc<Ctx>, snapshots: watch::Sender<Arc<Snapshot>>, cancel: CancellationToken) {
     let mut interval = tokio::time::interval(SNAPSHOT_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {

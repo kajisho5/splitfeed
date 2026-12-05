@@ -62,12 +62,19 @@ impl Command {
             },
             _ => return Err(RtmpError::Malformed("command (wrong message type)")),
         };
-        let mut values = amf0::decode_all(body)?.into_iter();
+        let mut values = amf0::decode_all(body)?.into_iter().peekable();
         let Some(Value::String(name)) = values.next() else {
             return Err(RtmpError::Malformed("command (missing name)"));
         };
-        let Some(Value::Number(transaction_id)) = values.next() else {
-            return Err(RtmpError::Malformed("command (missing transaction id)"));
+        // 番号を付けない知らせもある（ffmpeg の受け手が返す `onFCPublish` など）。
+        // そのときは番号 0 として扱い、続く値はそのまま残す。
+        let transaction_id = match values.peek() {
+            Some(Value::Number(id)) => {
+                let id = *id;
+                values.next();
+                id
+            }
+            _ => 0.0,
         };
         Ok(Self {
             name,
@@ -249,12 +256,30 @@ mod tests {
             vec![Value::Null, Value::string("key"), Value::string("live")],
         );
         let wire = command.encode();
-        assert_eq!(Command::decode(type_id::COMMAND_AMF0, &wire).unwrap(), command);
+        assert_eq!(
+            Command::decode(type_id::COMMAND_AMF0, &wire).unwrap(),
+            command
+        );
         let mut amf3 = vec![0];
         amf3.extend_from_slice(&wire);
-        assert_eq!(Command::decode(type_id::COMMAND_AMF3, &amf3).unwrap(), command);
+        assert_eq!(
+            Command::decode(type_id::COMMAND_AMF3, &amf3).unwrap(),
+            command
+        );
         assert!(Command::decode(type_id::COMMAND_AMF3, &[3, 1]).is_err());
         assert!(Command::decode(type_id::COMMAND_AMF0, &[0x05]).is_err());
+
+        // 番号のない知らせ
+        let mut bare = Vec::new();
+        amf0::encode(&Value::string("onFCPublish"), &mut bare);
+        let notice = Command::decode(type_id::COMMAND_AMF0, &bare).unwrap();
+        assert_eq!(
+            (notice.name.as_str(), notice.transaction_id),
+            ("onFCPublish", 0.0)
+        );
+        amf0::encode(&Value::Null, &mut bare);
+        let notice = Command::decode(type_id::COMMAND_AMF0, &bare).unwrap();
+        assert_eq!(notice.args, vec![Value::Null]);
     }
 
     #[test]

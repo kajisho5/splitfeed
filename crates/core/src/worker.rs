@@ -59,7 +59,11 @@ pub(crate) struct DestShared {
 }
 
 impl DestShared {
-    pub fn new(config: DestinationConfig, queue: Arc<DestQueue>, initial: DestinationState) -> Self {
+    pub fn new(
+        config: DestinationConfig,
+        queue: Arc<DestQueue>,
+        initial: DestinationState,
+    ) -> Self {
         Self {
             config,
             queue,
@@ -262,7 +266,10 @@ impl Worker {
         } else {
             "destination_failed"
         };
-        self.event(code, format!("{}: {}", failure.code.as_str(), failure.detail));
+        self.event(
+            code,
+            format!("{}: {}", failure.code.as_str(), failure.detail),
+        );
     }
 
     async fn main(&mut self) {
@@ -369,21 +376,21 @@ impl Worker {
         };
 
         let slot = self.ctx.fanout.slot(self.shared.config.input);
-        let generation = match slot.attach(self.id(), Arc::clone(&self.shared.queue), Instant::now())
-        {
-            Ok(generation) => generation,
-            Err(AttachError::NoInput) => {
-                self.goodbye(&mut framed, stream_id).await;
-                return Next::WaitInput;
-            }
-            Err(AttachError::Resync(cause)) => {
-                self.goodbye(&mut framed, stream_id).await;
-                return match *phase.borrow() {
-                    Phase::Active { epoch, .. } => Next::Resync { epoch, cause },
-                    Phase::Idle => Next::WaitInput,
-                };
-            }
-        };
+        let generation =
+            match slot.attach(self.id(), Arc::clone(&self.shared.queue), Instant::now()) {
+                Ok(generation) => generation,
+                Err(AttachError::NoInput) => {
+                    self.goodbye(&mut framed, stream_id).await;
+                    return Next::WaitInput;
+                }
+                Err(AttachError::Resync(cause)) => {
+                    self.goodbye(&mut framed, stream_id).await;
+                    return match *phase.borrow() {
+                        Phase::Active { epoch, .. } => Next::Resync { epoch, cause },
+                        Phase::Idle => Next::WaitInput,
+                    };
+                }
+            };
         self.set(DestinationState::Live);
         let live_since = Instant::now();
 
@@ -504,7 +511,10 @@ impl Worker {
 
     /// 配信中に配信先から届いた知らせが、エラーかどうか。
     fn remote_error(&self, message: &RawMessage) -> Option<Failure> {
-        if !matches!(message.type_id, type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3) {
+        if !matches!(
+            message.type_id,
+            type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3
+        ) {
             return None;
         }
         let command = Command::decode(message.type_id, &message.payload).ok()?;
@@ -590,7 +600,10 @@ async fn wait_over(phase: &mut watch::Receiver<Phase>, generation: Option<u64>) 
     loop {
         match *phase.borrow_and_update() {
             Phase::Idle => return,
-            Phase::Active { generation: current, .. } => {
+            Phase::Active {
+                generation: current,
+                ..
+            } => {
                 if generation.is_some_and(|joined| joined != current) {
                     return;
                 }
@@ -603,7 +616,10 @@ async fn wait_over(phase: &mut watch::Receiver<Phase>, generation: Option<u64>) 
 }
 
 /// 配信先へつなぎ、配信開始まで進める。成功したら、配信先が決めたストリーム番号も返す。
-async fn connect(ctx: &Ctx, config: &DestinationConfig) -> Result<(Framed<Transport>, u32), Failure> {
+async fn connect(
+    ctx: &Ctx,
+    config: &DestinationConfig,
+) -> Result<(Framed<Transport>, u32), Failure> {
     let limits = &ctx.config.limits;
     let deadline = tokio::time::Instant::now() + limits.connect_timeout;
     let timed_out = || Failure::new(ReasonCode::ConnectTimeout, "connecting took too long");
@@ -614,7 +630,10 @@ async fn connect(ctx: &Ctx, config: &DestinationConfig) -> Result<(Framed<Transp
         .map_err(|error| Failure::new(ReasonCode::DnsFailed, error.to_string()))?
         .collect::<Vec<_>>();
     if addresses.is_empty() {
-        return Err(Failure::new(ReasonCode::DnsFailed, "the name has no address"));
+        return Err(Failure::new(
+            ReasonCode::DnsFailed,
+            "the name has no address",
+        ));
     }
 
     let mut tcp = None;
@@ -630,7 +649,9 @@ async fn connect(ctx: &Ctx, config: &DestinationConfig) -> Result<(Framed<Transp
         }
     }
     let Some(tcp) = tcp else {
-        let detail = last_error.map(|error| error.to_string()).unwrap_or_default();
+        let detail = last_error
+            .map(|error| error.to_string())
+            .unwrap_or_default();
         return Err(Failure::new(ReasonCode::ConnectFailed, detail));
     };
     tcp.set_nodelay(true).map_err(io_failure)?;
@@ -639,7 +660,10 @@ async fn connect(ctx: &Ctx, config: &DestinationConfig) -> Result<(Framed<Transp
         Scheme::Rtmp => Transport::Plain(tcp),
         Scheme::Rtmps => {
             let name = ServerName::try_from(config.host.clone()).map_err(|_| {
-                Failure::new(ReasonCode::InvalidConfig, "the host is not a valid server name")
+                Failure::new(
+                    ReasonCode::InvalidConfig,
+                    "the host is not a valid server name",
+                )
             })?;
             let connector = TlsConnector::from(Arc::clone(&ctx.config.tls));
             match timeout_at(deadline, connector.connect(name, tcp)).await {
@@ -650,7 +674,12 @@ async fn connect(ctx: &Ctx, config: &DestinationConfig) -> Result<(Framed<Transp
         }
     };
 
-    match timeout(limits.connect_timeout, negotiate(transport, config, limits.max_message_size)).await {
+    match timeout(
+        limits.connect_timeout,
+        negotiate(transport, config, limits.max_message_size),
+    )
+    .await
+    {
         Ok(result) => result,
         Err(_) => Err(Failure::new(
             ReasonCode::SetupTimeout,
@@ -673,7 +702,10 @@ async fn wait_result(
             ));
         };
         framed.ack_if_due().await.map_err(io_failure)?;
-        if !matches!(message.type_id, type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3) {
+        if !matches!(
+            message.type_id,
+            type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3
+        ) {
             continue;
         }
         let command = Command::decode(message.type_id, &message.payload)
@@ -684,7 +716,10 @@ async fn wait_result(
         match command.name.as_str() {
             "_result" => return Ok(Ok(command)),
             "_error" => {
-                return Ok(Err(safe_code(command.status_code().unwrap_or("unknown"), key)));
+                return Ok(Err(safe_code(
+                    command.status_code().unwrap_or("unknown"),
+                    key,
+                )));
             }
             _ => {}
         }
@@ -713,7 +748,10 @@ async fn negotiate(
         vec![Value::object([
             ("app", Value::string(&config.app)),
             ("type", Value::string("nonprivate")),
-            ("flashVer", Value::string("FMLE/3.0 (compatible; SplitFeed)")),
+            (
+                "flashVer",
+                Value::string("FMLE/3.0 (compatible; SplitFeed)"),
+            ),
             ("tcUrl", Value::string(&config.tc_url())),
         ])],
     );
@@ -747,7 +785,10 @@ async fn negotiate(
         5.0,
         vec![Value::Null, stream_name, Value::string("live")],
     );
-    framed.send_command(stream_id, &publish).await.map_err(io_failure)?;
+    framed
+        .send_command(stream_id, &publish)
+        .await
+        .map_err(io_failure)?;
 
     // 配信開始の知らせ（onStatus）を待つ。
     loop {
@@ -758,7 +799,10 @@ async fn negotiate(
             ));
         };
         framed.ack_if_due().await.map_err(io_failure)?;
-        if !matches!(message.type_id, type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3) {
+        if !matches!(
+            message.type_id,
+            type_id::COMMAND_AMF0 | type_id::COMMAND_AMF3
+        ) {
             continue;
         }
         let command = Command::decode(message.type_id, &message.payload)

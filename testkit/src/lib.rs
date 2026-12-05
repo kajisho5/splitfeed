@@ -25,7 +25,10 @@ pub struct Recorded {
 impl Recorded {
     /// 映像のキーフレーム（H.264 の従来の書き方）かどうか。
     pub fn is_h264_keyframe(&self) -> bool {
-        self.type_id == 9 && self.payload.len() >= 2 && self.payload[0] == 0x17 && self.payload[1] == 1
+        self.type_id == 9
+            && self.payload.len() >= 2
+            && self.payload[0] == 0x17
+            && self.payload[1] == 1
     }
 
     /// 映像または音声かどうか。
