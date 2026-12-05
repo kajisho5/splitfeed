@@ -30,6 +30,8 @@ use crate::session::{
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// 同時に扱う接続の上限（配信開始前のものを含む）。
 const MAX_CONNECTIONS: usize = 16;
+/// 配信を終えた送り手が接続を閉じるのを待つ時間。
+const UNPUBLISH_CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// OBS に知らせる、こちら側のストリーム番号。
 const STREAM_ID: u32 = 1;
 
@@ -122,9 +124,16 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
         _ = cancel.cancelled() => "relay_stopped",
         reason = publish(&mut framed, slot, &ctx) => reason,
     };
-    drop(framed);
     ctx.events.record("input_lost", Some(input), None, reason);
     let epoch = slot.input_lost(reason);
+    if reason == "publisher_unpublished" {
+        // 送り手は、終わりの知らせをいくつか続けて送ってから閉じる。残りを受け取ってから閉じる。
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            () = framed.close_gracefully(UNPUBLISH_CLOSE_WAIT) => {}
+        }
+    }
+    drop(framed);
 
     // 同じ入力の入り直しを待つ。そのあいだ、配信先との接続は保つ。
     tokio::select! {

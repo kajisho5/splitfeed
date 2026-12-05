@@ -252,6 +252,38 @@ impl Publisher {
     }
 }
 
+impl Publisher {
+    /// ffmpeg や OBS のように終わる：`FCUnpublish`、少し置いて `deleteStream`、`closeStream` を送り、
+    /// 相手が閉じるのを待つ。相手が行儀よく閉じれば `Ok`、切断（リセット）されたら `Err`。
+    pub async fn unpublish_in_steps(mut self, pause: std::time::Duration) -> std::io::Result<()> {
+        let first = Command::new(
+            "FCUnpublish",
+            5.0,
+            vec![Value::Null, Value::String("stream".to_owned())],
+        );
+        self.framed.send_command(0, &first).await?;
+        tokio::time::sleep(pause).await;
+        let second = Command::new(
+            "deleteStream",
+            6.0,
+            vec![Value::Null, Value::Number(f64::from(self.stream_id))],
+        );
+        self.framed.send_command(0, &second).await?;
+        // 切断（リセット）は、2つ目の知らせが相手に届いたあとで返ってくる。OS によっては、
+        // 読むだけでは気づけない（Linux は「閉じられた」としか返さない）ので、もう1つ送って確かめる。
+        tokio::time::sleep(pause).await;
+        let third = Command::new("closeStream", 0.0, vec![Value::Null]);
+        self.framed.send_command(self.stream_id, &third).await?;
+        loop {
+            match self.framed.read_message().await {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(()),
+                Err(error) => return Err(std::io::Error::other(error.to_string())),
+            }
+        }
+    }
+}
+
 async fn next_command(framed: &mut Framed<TcpStream>) -> Result<Command, PublishError> {
     loop {
         let Some(message) = framed.read_message().await? else {

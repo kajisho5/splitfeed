@@ -1200,3 +1200,29 @@ async fn input_key_can_be_replaced_without_cutting_the_stream() {
     assert!(renewed.is_ok());
     harness.relay.shutdown().await;
 }
+
+/// 送り手が配信を終えるとき、終わりの知らせを続けて送っても、切断（リセット）で返さない。
+/// ffmpeg は `FCUnpublish` のあとに `deleteStream` を送ってから閉じる。先に手放すと、
+/// Windows では ffmpeg が「閉じるときにエラー」と報告する。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_publisher_that_ends_in_steps_is_closed_gracefully() {
+    let fake = FakeDestination::start().await;
+    let harness = Harness::start(
+        fast_limits(),
+        vec![destination("d0", fake.port(), InputId::Landscape)],
+    )
+    .await;
+    for _ in 0..5 {
+        let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+        source.preamble().await.unwrap();
+        source.frames(0, 10, 30, 500, None).await.unwrap();
+        source
+            .unpublish_in_steps(Duration::from_millis(100))
+            .await
+            .expect("the relay closed the connection without a reset");
+        harness
+            .wait_input(InputId::Landscape, "waiting_reconnect")
+            .await;
+    }
+    harness.relay.shutdown().await;
+}

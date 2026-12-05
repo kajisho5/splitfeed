@@ -258,4 +258,20 @@ where
     pub async fn shutdown(&mut self) -> io::Result<()> {
         self.io.shutdown().await
     }
+
+    /// 行儀よく閉じる：書き込み側を閉じ、相手が閉じるまで（長くても `limit`）届いたものを読み捨てる。
+    ///
+    /// 読んでいないデータを残したまま接続を手放すと、OS はそれを「切断（リセット）」として相手に
+    /// 伝えることがある。配信を終えた送り手が、終わりの挨拶の途中でエラーを見ることになる。
+    pub async fn close_gracefully(&mut self, limit: std::time::Duration) {
+        let drain = async {
+            if self.io.shutdown().await.is_err() {
+                return;
+            }
+            // 相手が閉じる（0バイト）か、読めなくなるまで。中身は使わない。
+            while matches!(self.io.read(&mut self.read_buf).await, Ok(count) if count > 0) {}
+        };
+        // 時間内に相手が閉じなくても、待ち続けない。
+        let _ = tokio::time::timeout(limit, drain).await;
+    }
 }
