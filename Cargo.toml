@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rtmp", "crates/core", "testkit"]
+members = ["crates/rtmp", "crates/core", "crates/config", "crates/api", "crates/app", "crates/translate", "crates/observe", "testkit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,10 +18,19 @@ tokio-util = "0.7"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rand = "0.10"
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 subtle = "2.6"
+serde_json = "1.0"
+url = "2.5"
+tempfile = "3.27"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "form", "tokio", "query"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+time = { version = "0.3", features = ["parsing", "formatting"] }
 splitfeed-rtmp = { path = "crates/rtmp" }
 splitfeed-core = { path = "crates/core" }
+splitfeed-config = { path = "crates/config" }
+splitfeed-api = { path = "crates/api" }
+splitfeed-observe = { path = "crates/observe" }
 splitfeed-testkit = { path = "testkit" }
 
 [workspace.lints.rust]

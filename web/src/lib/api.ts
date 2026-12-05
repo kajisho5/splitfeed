@@ -1,0 +1,93 @@
+// サーバーとのやりとり。状態を変える要求には CSRF 用の合言葉を付ける。
+
+import type {
+  DestinationInfo,
+  DestinationInput,
+  Diagnostics,
+  IngestInfo,
+  InputId,
+  SessionInfo,
+  StateView,
+} from './types';
+
+/// サーバーが断った、または届かなかった。
+export class ApiFailure extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly field: string | null,
+  ) {
+    super(code);
+  }
+}
+
+let csrf = '';
+
+async function request(method: string, path: string, body?: unknown): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (method !== 'GET') headers['X-CSRF-Token'] = csrf;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new ApiFailure(0, 'unreachable', null);
+  }
+  if (!response.ok) {
+    let code = `http_${response.status}`;
+    let field: string | null = null;
+    try {
+      const payload: unknown = await response.json();
+      if (payload && typeof payload === 'object') {
+        const record = payload as Record<string, unknown>;
+        if (typeof record.error === 'string') code = record.error;
+        if (typeof record.field === 'string') field = record.field;
+      }
+    } catch {
+      // 本文が JSON でない応答（大きすぎる本文への 413 など）。番号だけで伝える。
+    }
+    throw new ApiFailure(response.status, code, field);
+  }
+  return response;
+}
+
+async function json<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return (await (await request(method, path, body)).json()) as T;
+}
+
+/// 合い鍵が有効なら、合言葉などを受け取る。無効なら null。
+export async function openSession(): Promise<SessionInfo | null> {
+  try {
+    const info = await json<SessionInfo>('GET', '/api/session');
+    csrf = info.csrf;
+    return info;
+  } catch (error) {
+    if (error instanceof ApiFailure && error.status === 401) return null;
+    throw error;
+  }
+}
+
+export const api = {
+  state: () => json<StateView>('GET', '/api/state'),
+  startRelay: () => request('POST', '/api/relay/start'),
+  stopRelay: () => request('POST', '/api/relay/stop'),
+  destinations: () => json<DestinationInfo[]>('GET', '/api/destinations'),
+  createDestination: (input: DestinationInput) =>
+    json<DestinationInfo>('POST', '/api/destinations', input),
+  updateDestination: (id: string, input: DestinationInput) =>
+    json<DestinationInfo>('PUT', `/api/destinations/${encodeURIComponent(id)}`, input),
+  deleteDestination: (id: string) =>
+    request('DELETE', `/api/destinations/${encodeURIComponent(id)}`),
+  retryDestination: (id: string) =>
+    request('POST', `/api/destinations/${encodeURIComponent(id)}/retry`),
+  ingest: () => json<IngestInfo>('GET', '/api/ingest'),
+  regenerateInputKey: (input: InputId) =>
+    json<{ input: InputId; key: string }>('POST', '/api/ingest/key', { input }),
+  diagnostics: () => json<Diagnostics>('GET', '/api/diagnostics'),
+  exportDiagnostics: async () => (await request('POST', '/api/diagnostics/export')).blob(),
+};

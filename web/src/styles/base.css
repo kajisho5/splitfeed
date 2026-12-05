@@ -1,0 +1,189 @@
+/* 色と書体の決まり（docs/HANDOFF.md 4章）。
+   正常なときは無色。人が手を出す必要がある所だけ色を付ける。 */
+:root {
+  --ground: #20262b;
+  --surface: #2a3238;
+  --rule: #3b454d;
+  --edge: #5a6770;
+  --text: #e8ecee;
+  --sub: #9aa6ae;
+  --warn: #f0b429;
+  --stop: #ff6b5e;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  background: var(--ground);
+  color: var(--text);
+  font-family: 'IBM Plex Sans JP', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  min-height: 44px;
+  padding: 0 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--text);
+}
+
+button:disabled {
+  color: var(--sub);
+  border-color: var(--rule);
+  cursor: default;
+}
+
+button.danger {
+  border-color: var(--stop);
+  color: var(--stop);
+}
+
+button.quiet {
+  border-color: transparent;
+  color: var(--sub);
+  padding: 0 10px;
+}
+
+button.quiet:hover:not(:disabled) {
+  color: var(--text);
+  border-color: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+input[type='text'],
+input[type='password'] {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+}
+
+input[aria-invalid='true'] {
+  border-color: var(--stop);
+}
+
+a {
+  color: inherit;
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 500;
+}
+
+h2 {
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.sub {
+  color: var(--sub);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.stop {
+  color: var(--stop);
+}
+
+/* 状態の印。形で伝える：配信中＝塗りつぶした丸、待ち＝輪、要確認＝四角。 */
+.mark {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  flex: none;
+}
+
+.mark.dot {
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.mark.ring {
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.mark.square {
+  background: currentColor;
+}
+
+.page {
+  max-width: 920px;
+  padding: 32px 40px 48px;
+}
+
+.page > h1 {
+  margin-bottom: 8px;
+}
+
+.page > .lead {
+  color: var(--sub);
+  margin-bottom: 28px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  button {
+    transition: border-color 0.12s;
+  }
+}
+
+/* ボタンの形をしたリンク（別の画面へ移るもの）。 */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+a.button:hover {
+  border-color: var(--text);
+}

@@ -30,6 +30,8 @@ use crate::session::{
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// 同時に扱う接続の上限（配信開始前のものを含む）。
 const MAX_CONNECTIONS: usize = 16;
+/// 配信を終えた送り手が接続を閉じるのを待つ時間。
+const UNPUBLISH_CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// OBS に知らせる、こちら側のストリーム番号。
 const STREAM_ID: u32 = 1;
 
@@ -95,12 +97,7 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
         }
     };
 
-    let Some(input) = ctx
-        .config
-        .inputs
-        .iter()
-        .find(|input| input.key.matches(&key))
-    else {
+    let Some(input) = ctx.input_for_key(&key) else {
         ctx.events.record(
             "input_refused",
             None,
@@ -110,27 +107,33 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
         refuse(&mut framed, &ctx, "The stream key does not match.").await;
         return;
     };
-    let slot = ctx.fanout.slot(input.id);
+    let slot = ctx.fanout.slot(input);
     if slot.begin_session().is_err() {
         ctx.events.record(
             "input_refused",
-            Some(input.id),
+            Some(input),
             None,
             "this input is already publishing",
         );
         refuse(&mut framed, &ctx, "This input is already publishing.").await;
         return;
     }
-    ctx.events.record("input_started", Some(input.id), None, "");
+    ctx.events.record("input_started", Some(input), None, "");
 
     let reason = tokio::select! {
         _ = cancel.cancelled() => "relay_stopped",
         reason = publish(&mut framed, slot, &ctx) => reason,
     };
-    drop(framed);
-    ctx.events
-        .record("input_lost", Some(input.id), None, reason);
+    ctx.events.record("input_lost", Some(input), None, reason);
     let epoch = slot.input_lost(reason);
+    if reason == "publisher_unpublished" {
+        // 送り手は、終わりの知らせをいくつか続けて送ってから閉じる。残りを受け取ってから閉じる。
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            () = framed.close_gracefully(UNPUBLISH_CLOSE_WAIT) => {}
+        }
+    }
+    drop(framed);
 
     // 同じ入力の入り直しを待つ。そのあいだ、配信先との接続は保つ。
     tokio::select! {
@@ -139,7 +142,7 @@ async fn connection(stream: TcpStream, ctx: Arc<Ctx>, cancel: CancellationToken)
             if slot.expire_grace(epoch) {
                 ctx.events.record(
                     "input_ended",
-                    Some(input.id),
+                    Some(input),
                     None,
                     "the input did not come back in time",
                 );

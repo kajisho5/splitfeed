@@ -40,12 +40,29 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ffmpeg
 
+      # Chocolatey が PATH に置く ffmpeg.exe は、本物を別プロセスで起こす取り次ぎ役。
+      # それを止めても本物は動き続けるので、「送り手を止める」テストが成り立たない。
+      # 本物の置き場を PATH の先頭に足して、テストが本物を直接起こすようにする。
       - name: ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg --no-progress -y
+        run: |
+          choco install ffmpeg --no-progress -y
+          $real = Get-ChildItem -Path "$env:ChocolateyInstall\lib\ffmpeg\tools" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $real) { throw "ffmpeg.exe が見つかりません" }
+          $real.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: ffmpeg のバージョン
         run: ffmpeg -version
+
+      # 画面のファイル（web/dist）は実行ファイルに埋め込むので、Rust より先に組み立てる。
+      # Node はランナーに入っているものを使う（Vite 8 は Node 20.19 以上か 22.12 以上が要る）。
+      - name: 画面の検査と組み立て
+        working-directory: web
+        run: |
+          node --version
+          npm ci
+          npm run check
+          npm run build
 
       - name: 書式
         if: runner.os == 'Linux'
@@ -57,6 +74,42 @@ jobs:
       # ffmpeg を使うテスト（#[ignore] 付き）も含めて全部走らせる
       - name: テスト
         run: cargo test --workspace --locked -- --include-ignored
+
+      # 本物のアプリを起動して、ブラウザ（Chromium）で管理画面を端から端まで確かめる。
+      # Windows では DPAPI、macOS ではキーチェーンに、本物のキーの置き場を使う。
+      - name: 画面のテストの準備
+        run: cargo build --locked -p splitfeed -p splitfeed-testkit
+
+      - name: Chromium（Linux）
+        if: runner.os == 'Linux'
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Chromium（Windows・macOS）
+        if: runner.os != 'Linux'
+        working-directory: web
+        run: npx playwright install chromium
+
+      - name: 画面のテスト
+        working-directory: web
+        run: npx playwright test --trace off
+
+      # 常駐アイコンを出す動かし方で起動できること（絵は確かめられない。落ちないことと、管理画面が応えることだけ）
+      - name: 常駐での起動（Windows・macOS）
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          export SPLITFEED_DATA_DIR="$RUNNER_TEMP/splitfeed-tray"
+          ./target/debug/splitfeed &
+          app=$!
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail --output /dev/null http://127.0.0.1:8765/; then break; fi
+            sleep 1
+          done
+          curl --silent --fail --output /dev/null http://127.0.0.1:8765/
+          sleep 5
+          kill -0 "$app"
+          kill "$app"
 
   fuzz:
     name: fuzz (短時間)

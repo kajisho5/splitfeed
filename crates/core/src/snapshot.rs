@@ -50,6 +50,11 @@ pub struct InputView {
     /// キーフレームの見分けを確認できている方式かどうか。
     pub video_codec_verified: Option<bool>,
     pub audio_codec: Option<String>,
+    /// 送り手が名乗った映像の幅と高さ（中身を解析した値ではない）。
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// 送り手が名乗った1秒あたりのコマ数。
+    pub framerate: Option<f64>,
     pub timestamp_regressions: u64,
     pub ignored_messages: u64,
 }

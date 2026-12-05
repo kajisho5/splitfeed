@@ -10,7 +10,7 @@ OBS などから受けた RTMP を、映像と音声を作り直さずに複数�
 
 ## 守ること
 
-- **画面（段階3）は、見本の承認をもらってから作る。** 承認の前に画面の実装・main への取り込み・リリースを進めない
+- 画面の見た目は、承認済みの見本（`docs/mockups/relay.html`、`docs/A2-*.png`）に合わせる。見た目を大きく変えるときは、先に見本を出して承認をもらう
 - 映像と音声の中身と時刻を書き換えない。圧縮・伸張の部品を依存に入れない（`crates/core/tests/no_codecs.rs` が見張る）
 - キー・URL・認証情報・一回限りのコードを、ログ・URL・診断・画面・テストの出力に出さない。キーは `Secret` 型に入れる
 - RTMPS の証明書の検証は必須。無効にする設定は作らない
@@ -27,13 +27,21 @@ OBS などから受けた RTMP を、映像と音声を作り直さずに複数�
 
 - `crates/rtmp`：解析だけ（挨拶・チャンク・AMF0・種別の見分け）。通信もファイルも触らない。`fuzz/` に壊れた入力で叩くテスト
 - `crates/core`：入力受付、分配、配信先ごとの待ち行列と送信係、再接続、メモリ予算、状態の写し。画面も翻訳も呼ばない
+- `crates/config`：設定ファイルの読み書き・検査・バックアップと、キーの保存（Windows は DPAPI、macOS はキーチェーン）
+- `crates/api`：管理画面の窓口（認証、接続元の検査、設定変更、状態の配信）
+- `crates/app`：本体（常駐アイコン、起動と停止、画面ファイルの埋め込み）。組み立てる前に `web` を組み立てておく
+- `crates/observe`：記録（1行1件の JSON、10 MiB × 10 ファイル、最長7日）と、プロセスのメモリ・CPU の計測
+- `crates/translate`：コメント翻訳の差し込み口（待ち行列・翻訳係・代役）。実サービスとの連携は無い。本体からは呼ばない
+- `web`：管理画面（Svelte）。`e2e` に、本物のアプリを起動して確かめるテスト
 - `testkit`：テスト用の偽の配信先、作り物の送り手、ffmpeg の呼び出し
 - `docs/mockups`：画面の見本の元
 
 ## 確かめ方
 
+- `cd web && npm ci && npm run check && npm run build`（Rust より先。本体が `web/dist` を埋め込む）
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace -- --include-ignored`（ffmpeg が要る。なければ `--include-ignored` を外す）
 - `cd crates/rtmp/fuzz && cargo +nightly fuzz run chunk -- -max_total_time=60`（ほかに `amf0`、`message`）
+- `cargo build -p splitfeed -p splitfeed-testkit && cd web && npx playwright test --trace off`（画面のテスト。ffmpeg が要る）
 - Windows と macOS は GitHub Actions（`.github/workflows/ci.yml`）で確かめる

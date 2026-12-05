@@ -16,7 +16,9 @@ use crate::command::{Command, CommandError};
 use crate::events::{Event, EventLog, unix_ms};
 use crate::fanout::{Fanout, InputState};
 use crate::ingest;
-use crate::model::{ConfigError, DestinationConfig, DestinationState, RelayConfig};
+use crate::model::{
+    ConfigError, DestinationConfig, DestinationState, InputConfig, InputId, RelayConfig, Secret,
+};
 use crate::queue::DestQueue;
 use crate::snapshot::{DestinationView, InputView, LastError, MemoryView, RelayView, Snapshot};
 use crate::worker::{self, DestShared};
@@ -48,6 +50,8 @@ pub(crate) struct Ctx {
     pub budget: Arc<Budget>,
     pub fanout: Fanout,
     pub events: EventLog,
+    /// 入力のキー。動いている途中で取り替えられる。
+    input_keys: Mutex<Vec<InputConfig>>,
     destinations: Mutex<BTreeMap<String, Arc<DestShared>>>,
     ingest: Mutex<IngestStatus>,
     rates: Mutex<Rates>,
@@ -58,6 +62,7 @@ impl Ctx {
     pub(crate) fn new(config: RelayConfig) -> Self {
         Self {
             budget: Budget::new(config.limits.global_budget_bytes),
+            input_keys: Mutex::new(config.inputs.clone()),
             config,
             fanout: Fanout::default(),
             events: EventLog::default(),
@@ -66,6 +71,35 @@ impl Ctx {
             rates: Mutex::new(Rates::default()),
             started: Instant::now(),
         }
+    }
+
+    /// 送られてきたキーが、どの入力のものか。
+    pub(crate) fn input_for_key(&self, key: &str) -> Option<InputId> {
+        self.input_keys
+            .lock()
+            .expect("input keys lock")
+            .iter()
+            .find(|input| input.key.matches(key))
+            .map(|input| input.id)
+    }
+
+    /// 入力のキーを取り替える。ほかの入力と同じキーや空のキーは受け付けない。
+    fn set_input_key(&self, id: InputId, key: Secret) -> Result<(), ConfigError> {
+        let mut inputs = self.input_keys.lock().expect("input keys lock");
+        if key.is_empty() {
+            return Err(ConfigError::Inputs("input key is empty"));
+        }
+        if inputs
+            .iter()
+            .any(|other| other.id != id && other.key == key)
+        {
+            return Err(ConfigError::Inputs("two inputs share the same key"));
+        }
+        let Some(input) = inputs.iter_mut().find(|input| input.id == id) else {
+            return Err(ConfigError::Inputs("this input is not enabled"));
+        };
+        input.key = key;
+        Ok(())
     }
 
     fn register(&self, shared: Arc<DestShared>) {
@@ -158,6 +192,9 @@ impl Ctx {
                     video_codec: view.video_codec.map(|codec| codec.label()),
                     video_codec_verified: view.video_codec.map(|codec| codec.is_verified()),
                     audio_codec: view.audio_codec.map(|codec| codec.label()),
+                    width: view.declared_video.map(|video| video.width),
+                    height: view.declared_video.map(|video| video.height),
+                    framerate: view.declared_video.and_then(|video| video.framerate),
                     timestamp_regressions: counters.timestamp_regressions.load(Ordering::Relaxed),
                     ignored_messages: counters.ignored_messages.load(Ordering::Relaxed),
                 }
@@ -437,6 +474,18 @@ impl Supervisor {
                     handle.shared.retry.notify_waiters();
                 }
             }
+            Command::SetInputKey { input, key } => match self.ctx.set_input_key(input, key) {
+                Ok(()) => self
+                    .ctx
+                    .events
+                    .record("input_key_changed", Some(input), None, ""),
+                Err(error) => self.ctx.events.record(
+                    "input_key_rejected",
+                    Some(input),
+                    None,
+                    error.to_string(),
+                ),
+            },
         }
     }
 

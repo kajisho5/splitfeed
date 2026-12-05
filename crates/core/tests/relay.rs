@@ -8,7 +8,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use splitfeed_core::{Command, InputId, Limits, ReasonCode, Scheme};
+use splitfeed_core::{Command, InputId, Limits, ReasonCode, Scheme, Secret};
 use splitfeed_testkit::destination::FakeDestination;
 use splitfeed_testkit::publisher::{PublishError, Publisher};
 
@@ -1123,5 +1123,106 @@ async fn destinations_can_be_added_replaced_disabled_and_removed() {
         s.iter().filter(|s| s.messages.len() == total).count() == 5
     })
     .await;
+    harness.relay.shutdown().await;
+}
+
+/// 送り手が名乗った解像度とコマ数が、状態の写しに出る。入力が終わったら消える。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn declared_video_shape_appears_in_the_snapshot() {
+    let harness = Harness::start(fast_limits(), Vec::new()).await;
+    let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+    assert_eq!(harness.input(InputId::Landscape).width, None);
+    source.preamble().await.unwrap();
+    harness
+        .eventually("the declared shape", || {
+            harness.input(InputId::Landscape).width.is_some()
+        })
+        .await;
+    let view = harness.input(InputId::Landscape);
+    assert_eq!(
+        (view.width, view.height, view.framerate),
+        (Some(1920), Some(1080), Some(30.0))
+    );
+    assert_eq!(harness.input(InputId::Portrait).width, None);
+    harness.relay.shutdown().await;
+}
+
+/// 入力のキーを取り替えても、いま送っている入力は切れない。次につなぐときから新しいキーになる。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn input_key_can_be_replaced_without_cutting_the_stream() {
+    const NEW_KEY: &str = "replaced-landscape-key";
+    let fake = FakeDestination::start().await;
+    let harness = Harness::start(
+        fast_limits(),
+        vec![destination("d", fake.port(), InputId::Landscape)],
+    )
+    .await;
+    let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+    harness.wait_dest("d", "live").await;
+    source.preamble().await.unwrap();
+
+    // 縦型と同じキーにはできない。
+    harness
+        .relay
+        .send(Command::SetInputKey {
+            input: InputId::Landscape,
+            key: Secret::new(KEY_PORTRAIT),
+        })
+        .unwrap();
+    harness.wait_event("input_key_rejected").await;
+
+    harness
+        .relay
+        .send(Command::SetInputKey {
+            input: InputId::Landscape,
+            key: Secret::new(NEW_KEY),
+        })
+        .unwrap();
+    harness.wait_event("input_key_changed").await;
+
+    // 送っている途中の入力は続く。
+    source.frames(0, 30, 10, 2000, None).await.unwrap();
+    let sent = source.unpublish().await.unwrap();
+    wait_messages(&fake, 0, sent.len()).await;
+    assert_eq!(fake.sessions()[0].messages, sent);
+
+    // 古いキーは断られ、新しいキーは通る。
+    harness
+        .eventually("the input to end", || {
+            harness.input(InputId::Landscape).state != "publishing"
+        })
+        .await;
+    assert!(matches!(
+        Publisher::connect(harness.ingest, APP, KEY_LANDSCAPE).await,
+        Err(PublishError::Refused(_))
+    ));
+    let renewed = Publisher::connect(harness.ingest, APP, NEW_KEY).await;
+    assert!(renewed.is_ok());
+    harness.relay.shutdown().await;
+}
+
+/// 送り手が配信を終えるとき、終わりの知らせを続けて送っても、切断（リセット）で返さない。
+/// ffmpeg は `FCUnpublish` のあとに `deleteStream` を送ってから閉じる。先に手放すと、
+/// Windows では ffmpeg が「閉じるときにエラー」と報告する。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_publisher_that_ends_in_steps_is_closed_gracefully() {
+    let fake = FakeDestination::start().await;
+    let harness = Harness::start(
+        fast_limits(),
+        vec![destination("d0", fake.port(), InputId::Landscape)],
+    )
+    .await;
+    for _ in 0..5 {
+        let mut source = publisher(&harness, KEY_LANDSCAPE).await;
+        source.preamble().await.unwrap();
+        source.frames(0, 10, 30, 500, None).await.unwrap();
+        source
+            .unpublish_in_steps(Duration::from_millis(100))
+            .await
+            .expect("the relay closed the connection without a reset");
+        harness
+            .wait_input(InputId::Landscape, "waiting_reconnect")
+            .await;
+    }
     harness.relay.shutdown().await;
 }

@@ -1,0 +1,31 @@
+[package]
+name = "splitfeed-config"
+description = "設定ファイルの読み書き・検査・バックアップと、秘密情報の暗号化保存"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+splitfeed-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rand.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# OS の暗号化の窓口（DPAPI）を呼ぶ1か所だけ unsafe が要る。
+# 作業場の「unsafe 禁止」は緩められないので、この部品だけ「原則禁止・その1か所だけ許可」にする。
+[lints.rust]
+unsafe_code = "deny"

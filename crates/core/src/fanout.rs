@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
-use splitfeed_rtmp::message::{AudioCodec, VideoCodec};
+use splitfeed_rtmp::message::{self, AudioCodec, DeclaredVideo, VideoCodec};
 use tokio::sync::watch;
 
 use crate::media::{Detail, MediaMessage};
@@ -91,6 +91,7 @@ struct Inner {
     audio_header: Option<Arc<MediaMessage>>,
     video_codec: Option<VideoCodec>,
     audio_codec: Option<AudioCodec>,
+    declared_video: Option<DeclaredVideo>,
     members: Vec<Member>,
     state_since: Option<SystemTime>,
     last_end_reason: Option<&'static str>,
@@ -106,6 +107,7 @@ impl Inner {
         self.audio_header = None;
         self.video_codec = None;
         self.audio_codec = None;
+        self.declared_video = None;
         self.last_video_ts = None;
         self.last_audio_ts = None;
     }
@@ -131,6 +133,8 @@ pub struct SlotView {
     pub since: Option<SystemTime>,
     pub video_codec: Option<VideoCodec>,
     pub audio_codec: Option<AudioCodec>,
+    /// 送り手が説明で名乗った映像の形。
+    pub declared_video: Option<DeclaredVideo>,
     pub last_end_reason: Option<&'static str>,
 }
 
@@ -325,6 +329,7 @@ impl Slot {
             }
             Detail::Metadata { describes_stream } => {
                 if describes_stream {
+                    inner.declared_video = message::declared_video(&message.payload);
                     inner.metadata = Some(Arc::clone(&message));
                 }
             }
@@ -388,6 +393,7 @@ impl Slot {
             since: inner.state_since,
             video_codec: inner.video_codec,
             audio_codec: inner.audio_codec,
+            declared_video: inner.declared_video,
             last_end_reason: inner.last_end_reason,
         }
     }
