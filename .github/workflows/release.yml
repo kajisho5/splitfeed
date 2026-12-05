@@ -1,5 +1,5 @@
 # main に入ったバージョン（Cargo.toml）のリリースがまだ無ければ、配る物を作って GitHub のリリースに載せる。
-# - Windows：zip（署名なし。SignPath の審査が通ったら windows-sign.yml で署名する）
+# - Windows：zip（発行元の署名は付けない）
 # - macOS：dmg（Developer ID の署名と Apple の公証つき。kajisho5/runway の mac-notarize）
 # バージョンを上げるときは、Cargo.toml の version と docs/releases/<バージョン>.md を一緒に変える。
 name: release
@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: packaging/licenses.sh target/package/LICENSES.txt
 
-      # 実行ファイルに入れた製品名とバージョンを確かめる（署名の決まりで、製品名はプロジェクト名と同じにする）
+      # 実行ファイルに入れた製品名とバージョンを確かめる（エクスプローラーの「詳細」に出る）
       - name: 実行ファイルの情報
         shell: pwsh
         run: |

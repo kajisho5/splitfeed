@@ -26,7 +26,7 @@ OBS などから受けた RTMP を、映像と音声を作り直さずに、複�
 
 | OS | ファイル | 署名 |
 | --- | --- | --- |
-| Windows 10 / 11（64ビット） | `SPLITFEED-<バージョン>-windows-x64.zip` | まだありません（開くときに警告が出ます） |
+| Windows 10 / 11（64ビット） | `SPLITFEED-<バージョン>-windows-x64.zip` | ありません（開くときに警告が出ます） |
 | macOS 11 以降 | `SPLITFEED-<バージョン>.dmg` | Apple の署名と公証つき |
 
 使い方は [`docs/user-guide.md`](docs/user-guide.md) にあります。
@@ -48,10 +48,6 @@ Rust（`rust-toolchain.toml` のバージョン）と Node.js 22 が要ります
 cd web && npm ci && npm run build && cd ..
 cargo build --release -p splitfeed
 ```
-
-## Code signing policy
-
-Windows 用のファイルの署名については [Code signing policy](CODE_SIGNING_POLICY.md) にあります。
 
 ## ライセンス
 
