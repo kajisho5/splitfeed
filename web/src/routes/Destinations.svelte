@@ -392,7 +392,7 @@
           <div class="setline">
             {#if renaming === set.id}
               <form class="inline" onsubmit={(event) => rename(event, set)}>
-                <input type="text" maxlength="40" aria-label={t('set.name')} bind:value={renameTo} />
+                <input type="text" maxlength="60" aria-label={t('set.name')} bind:value={renameTo} />
                 <button type="submit" disabled={!renameTo.trim()}>{t('dest.save')}</button>
                 <button type="button" onclick={() => (renaming = null)}>{t('dest.cancel')}</button>
               </form>
@@ -414,7 +414,7 @@
         {/each}
         {#if adding}
           <form class="inline" onsubmit={createSet}>
-            <input type="text" maxlength="40" aria-label={t('set.name')} placeholder={t('set.name')} bind:value={newSetName} />
+            <input type="text" maxlength="60" aria-label={t('set.name')} placeholder={t('set.name')} bind:value={newSetName} />
             <button type="submit" disabled={!newSetName.trim()}>{t('set.create')}</button>
             <button type="button" onclick={() => (adding = false)}>{t('dest.cancel')}</button>
           </form>
