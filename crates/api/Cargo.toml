@@ -1,0 +1,33 @@
+[package]
+name = "splitfeed-api"
+description = "管理画面との窓口（認証、接続元の検査、設定変更、状態の配信、画面ファイルの配信）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+splitfeed-core.workspace = true
+splitfeed-config.workspace = true
+axum.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "time", "rt", "macros"] }
+tokio-stream.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rand.workspace = true
+rustls.workspace = true
+subtle.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+splitfeed-testkit.workspace = true
+tempfile.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util"] }
+
+[lints]
+workspace = true
