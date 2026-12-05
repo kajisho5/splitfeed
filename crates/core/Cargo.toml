@@ -1,0 +1,28 @@
+[package]
+name = "splitfeed-core"
+description = "中継の心臓部（入力受付、分配、配信先ごとの待ち行列と送信係、再接続、メモリ上限、状態の写し）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+splitfeed-rtmp.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync", "rt", "macros"] }
+tokio-util.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rand.workspace = true
+serde.workspace = true
+subtle.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+splitfeed-testkit.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "fs"] }
