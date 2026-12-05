@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPLITFEED 中継（見本）</title>
+<!-- 見本。書体は build.mjs が差し込む。製品の画面ではない。 -->
+<!--FONT-->
+<style>
+:root {
+  --ground: #20262b; --surface: #2a3238; --rule: #3b454d;
+  --text: #e8ecee; --sub: #9aa6ae; --warn: #f0b429; --stop: #ff6b5e;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--ground); color: var(--text);
+  font-family: "IBM Plex Sans JP", sans-serif; font-size: 14px; line-height: 1.5;
+  font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
+}
+header {
+  display: flex; align-items: center; height: 60px; padding: 0 40px;
+  border-bottom: 1px solid var(--rule);
+}
+.brand { font-weight: 600; letter-spacing: .08em; margin-right: 42px; }
+nav { display: flex; gap: 32px; align-self: stretch; }
+nav a { display: flex; align-items: center; color: var(--sub); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+nav a[aria-current] { color: var(--text); border-bottom-color: var(--text); }
+button {
+  font: inherit; color: var(--text); background: none; border: 1px solid #5a6770;
+  border-radius: 4px; height: 44px; padding: 0 18px; white-space: nowrap;
+}
+header button { margin-left: auto; }
+
+main { padding: 28px 40px 0; }
+.group { display: grid; grid-template-columns: 230px 180px minmax(0, 1fr); position: relative; }
+.group + .group { margin-top: 28px; }
+.input { align-self: center; padding: 12px 0; min-width: 0; }
+.input .label { color: var(--sub); font-size: 13px; }
+.input .state { font-size: 20px; font-weight: 500; margin-top: 6px; }
+.input .rate { font-size: 40px; font-weight: 500; letter-spacing: -.02em; line-height: 1.15; margin-top: 2px; }
+.input .rate small, .stat small { font-size: 13px; font-weight: 400; color: var(--sub); letter-spacing: 0; margin-left: 4px; }
+.input .shape { color: var(--sub); font-size: 13px; margin-top: 2px; }
+.input.lost .state { color: var(--warn); display: flex; align-items: center; gap: 10px; }
+.input .note { color: var(--warn); font-size: 13px; margin-top: 6px; overflow-wrap: anywhere; }
+svg.wires { position: absolute; left: 230px; top: 0; width: 180px; height: 100%; overflow: visible; }
+
+.dests { list-style: none; grid-column: 3; min-width: 0; }
+.dest { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; padding: 18px 0 18px 20px; border-bottom: 1px solid var(--rule); }
+.group .dest:last-child { border-bottom: 0; }
+.name { font-size: 20px; font-weight: 500; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status { display: flex; align-items: center; gap: 10px; margin-top: 2px; white-space: nowrap; }
+.mark { width: 10px; height: 10px; flex: none; }
+.mark.live { background: var(--text); border-radius: 50%; }
+.mark.ring { border: 2px solid currentColor; border-radius: 50%; }
+.mark.square { background: currentColor; }
+.warn { color: var(--warn); } .stop { color: var(--stop); } .idle { color: var(--sub); }
+.stats { display: grid; grid-template-columns: 124px 110px 110px; column-gap: 24px; text-align: right; align-self: start; }
+.stat .k { color: var(--sub); font-size: 13px; }
+.stat .v { font-size: 22px; font-weight: 500; letter-spacing: -.01em; line-height: 1.3; white-space: nowrap; }
+.stat .v.zero { color: var(--sub); }
+.detail { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; margin-top: 8px; font-size: 13px; }
+.detail p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.detail .actions { display: flex; gap: 12px; flex: none; }
+
+footer {
+  display: flex; gap: 40px; align-items: baseline; margin: 24px 40px 0; padding: 16px 0 24px;
+  border-top: 1px solid var(--rule); color: var(--sub); font-size: 13px;
+}
+footer b { color: var(--text); font-weight: 500; font-size: 15px; margin-left: 8px; }
+footer .pc { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+footer .pc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+footer > div { white-space: nowrap; }
+
+/* 窓が狭いとき：数字を名前の下へ回し、名前の幅を守る */
+@media (max-width: 1100px) {
+  .group { grid-template-columns: 190px 110px minmax(0, 1fr); }
+  svg.wires { left: 190px; width: 110px; }
+  .dest { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  .stats { text-align: left; grid-template-columns: repeat(3, minmax(0, 120px)); }
+  .detail { flex-wrap: wrap; }
+  .detail p { flex-basis: 100%; }
+  footer { flex-wrap: wrap; row-gap: 8px; }
+  footer .pc { margin-left: 0; flex-basis: 100%; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">SPLITFEED</div>
+  <nav><a aria-current="page">中継</a><a>配信先</a><a>入力</a><a>翻訳</a><a>診断</a></nav>
+  <button>受付を停止</button>
+</header>
+<main id="relay"></main>
+<footer id="foot"></footer>
+<script>
+const DATA = /*DATA*/null;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const STATE = {
+  live:      { text: '配信中',       mark: 'live',   tone: '' },
+  backoff:   { text: '入り直し待ち', mark: 'ring',   tone: 'warn' },
+  attention: { text: '要確認',       mark: 'square', tone: 'stop' },
+  noinput:   { text: '入力待ち',     mark: 'ring',   tone: 'idle' },
+};
+const stat = (k, v, unit) => `<div class="stat"><div class="k">${k}</div><div class="v ${/^0(\.0+)?$/.test(v) ? 'zero' : ''}">${v}<small>${unit}</small></div></div>`;
+document.getElementById('relay').innerHTML = DATA.inputs.map(input => `
+<section class="group" data-live="${input.live}">
+  <div class="input ${input.live ? '' : 'lost'}">
+    <div class="label">${esc(input.label)}</div>
+    ${input.live
+      ? `<div class="state">OBSから受信中</div>
+         <div class="rate">${input.kbps}<small>kbps</small></div>
+         <div class="shape">${esc(input.shape)}</div>`
+      : `<div class="state"><span class="mark ring"></span>入力が切れました</div>
+         <p class="note">${esc(input.note)}</p>`}
+  </div>
+  <svg class="wires" aria-hidden="true"></svg>
+  <ol class="dests">${input.dests.map(d => { const s = STATE[d.state]; return `
+    <li class="dest" data-state="${d.state}">
+      <div>
+        <div class="name">${esc(d.name)}</div>
+        <div class="status ${s.tone}"><span class="mark ${s.mark}"></span>${s.text}</div>
+      </div>
+      <div class="stats">${stat('送信', d.kbps, 'kbps')}${stat('待ち行列', d.queue, '秒')}${stat('再接続', d.retries, '回')}</div>
+      ${d.message ? `<div class="detail ${s.tone}"><p>${esc(d.message)}</p>${d.actions ? `<div class="actions">${d.actions.map(a => `<button>${esc(a)}</button>`).join('')}</div>` : ''}</div>` : ''}
+    </li>`; }).join('')}
+  </ol>
+</section>`).join('');
+document.getElementById('foot').innerHTML = `
+  <div>稼働時間<b>${DATA.uptime}</b></div>
+  <div>メモリ<b>${DATA.memory}</b> / 256 MiB</div>
+  <div class="pc ${DATA.pc.tone}"><span class="mark ${DATA.pc.mark}"></span><span>${esc(DATA.pc.text)}</span></div>`;
+
+// 線を引く。行の位置を測ってから描く（行の高さが変わっても線がずれない）。
+const COLOR = { text: '#e8ecee', sub: '#9aa6ae', warn: '#f0b429', stop: '#ff6b5e' };
+function draw() {
+  for (const group of document.querySelectorAll('.group')) {
+    const svg = group.querySelector('svg');
+    const top = group.getBoundingClientRect().top;
+    const mid = el => { const r = el.getBoundingClientRect(); return Math.round(r.top + r.height / 2 - top); };
+    const live = group.dataset.live === 'true';
+    const inY = mid(group.querySelector('.input'));
+    const rows = [...group.querySelectorAll('.dest')].map(li => ({ y: mid(li.querySelector('.name')), state: li.dataset.state }));
+    const END = svg.getBoundingClientRect().width, X = Math.round(END * 0.39);
+    const ys = [inY, ...rows.map(r => r.y)];
+    const base = live ? `stroke="${COLOR.text}"` : `stroke="${COLOR.sub}" stroke-dasharray="6 5"`;
+    const STUB = Math.min(44, END - X - 20);
+    let out = `<g fill="none" stroke-width="2">`;
+    out += `<path ${base} d="M0 ${inY}H${X}M${X} ${Math.min(...ys)}V${Math.max(...ys)}"/>`;
+    for (const r of rows) {
+      if (r.state === 'live') out += `<path stroke="${COLOR.text}" d="M${X} ${r.y}H${END}"/>`;
+      else if (r.state === 'backoff') out += `<path stroke="${COLOR.warn}" stroke-dasharray="6 5" d="M${X} ${r.y}H${END}"/>`;
+      else if (r.state === 'noinput') out += `<path stroke="${COLOR.sub}" stroke-dasharray="6 5" d="M${X} ${r.y}H${END}"/>`;
+      else out += `<path stroke="${COLOR.stop}" d="M${X} ${r.y}H${X + STUB}"/><rect x="${X + STUB}" y="${r.y - 7}" width="14" height="14" fill="${COLOR.stop}" stroke="none"/>`;
+    }
+    svg.innerHTML = out + '</g>';
+  }
+}
+document.fonts.ready.then(draw);
+document.fonts.addEventListener('loadingdone', draw);
+addEventListener('resize', draw);
+</script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+# SPLITFEED
+
+OBS などから受けた RTMP を、映像と音声を作り直さずに複数の配信先へ同時に送るアプリ。1か所の不調がほかの配信先を止めないことを最優先にする。
+
+## 最初に読むもの
+
+1. `docs/HANDOFF.md`（引き継ぎ書。決まりと仕様の元）
+2. `docs/design.md`（作りながら決めたこと、いまどこか、未確認のこと）
+3. `docs/limits.md`（上限と初期値）
+
+## 守ること
+
+- **画面（段階3）は、見本の承認をもらってから作る。** 承認の前に画面の実装・main への取り込み・リリースを進めない
+- 映像と音声の中身と時刻を書き換えない。圧縮・伸張の部品を依存に入れない（`crates/core/tests/no_codecs.rs` が見張る）
+- キー・URL・認証情報・一回限りのコードを、ログ・URL・診断・画面・テストの出力に出さない。キーは `Secret` 型に入れる
+- RTMPS の証明書の検証は必須。無効にする設定は作らない
+- 入力と管理の受け口は 127.0.0.1 だけ
+- ごまかさない。テストを通すためだけのエラーの握りつぶし、雑な代用品、型のごまかしは禁止。原因を直す
+- 頼まれていない機能を足さない。ついでの手直しを混ぜない
+- 性能の数字は、測ったものだけを書く
+- テストデータは架空の名前（あおぞら動画、みなと配信、ひかりライブ、こもれびショート）
+- 文章では「版」を使わず「バージョン」と書く
+- git のコミットの作者メールは `info@seventh-well.com`
+- 署名と配布は `kajisho5/runway` の `docs/playbook.md` に従う
+
+## つくり
+
+- `crates/rtmp`：解析だけ（挨拶・チャンク・AMF0・種別の見分け）。通信もファイルも触らない。`fuzz/` に壊れた入力で叩くテスト
+- `crates/core`：入力受付、分配、配信先ごとの待ち行列と送信係、再接続、メモリ予算、状態の写し。画面も翻訳も呼ばない
+- `testkit`：テスト用の偽の配信先、作り物の送り手、ffmpeg の呼び出し
+- `docs/mockups`：画面の見本の元
+
+## 確かめ方
+
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace -- --include-ignored`（ffmpeg が要る。なければ `--include-ignored` を外す）
+- `cd crates/rtmp/fuzz && cargo +nightly fuzz run chunk -- -max_total_time=60`（ほかに `amf0`、`message`）
+- Windows と macOS は GitHub Actions（`.github/workflows/ci.yml`）で確かめる
