@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rtmp", "crates/core", "testkit"]
+members = ["crates/rtmp", "crates/core", "crates/config", "testkit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,8 +20,12 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rand = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 subtle = "2.6"
+serde_json = "1.0"
+url = "2.5"
+tempfile = "3.27"
 splitfeed-rtmp = { path = "crates/rtmp" }
 splitfeed-core = { path = "crates/core" }
+splitfeed-config = { path = "crates/config" }
 splitfeed-testkit = { path = "testkit" }
 
 [workspace.lints.rust]
