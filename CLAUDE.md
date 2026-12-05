@@ -6,11 +6,12 @@ OBS などから受けた RTMP を、映像と音声を作り直さずに複数�
 
 1. `docs/HANDOFF.md`（引き継ぎ書。決まりと仕様の元）
 2. `docs/design.md`（作りながら決めたこと、いまどこか、未確認のこと）
-3. `docs/limits.md`（上限と初期値）
+3. `docs/v1-design.md`（配信前チェック・ボタンで開始・配信セット・ひな形の設計）
+4. `docs/limits.md`（上限と初期値）
 
 ## 守ること
 
-- 画面の見た目は、承認済みの見本（`docs/mockups/relay.html`、`docs/A2-*.png`）と `docs/screen.md` に合わせる。見た目を大きく変えるときは、先に見本を出して承認をもらう
+- 画面の見た目は、承認済みの見本（`docs/mockups/relay.html`、`docs/A2-*.png`、`docs/mockups/v1.html`、`docs/v1-mockups/`）と `docs/screen.md` に合わせる。見た目を大きく変えるときは、先に見本を出して承認をもらう
 - 映像と音声の中身と時刻を書き換えない。圧縮・伸張の部品を依存に入れない（`crates/core/tests/no_codecs.rs` が見張る）
 - キー・URL・認証情報・一回限りのコードを、ログ・URL・診断・画面・テストの出力に出さない。キーは `Secret` 型に入れる
 - RTMPS の証明書の検証は必須。無効にする設定は作らない

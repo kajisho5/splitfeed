@@ -97,6 +97,40 @@ struct Inner {
     last_end_reason: Option<&'static str>,
     last_video_ts: Option<u32>,
     last_audio_ts: Option<u32>,
+    keyframes: KeyframeIntervals,
+}
+
+/// 覚えておくキーフレームの間隔の数。
+const KEYFRAME_INTERVALS: usize = 8;
+
+/// 直近のキーフレームの間隔。時刻を読むだけで、何も書き換えない。
+#[derive(Default)]
+struct KeyframeIntervals {
+    last_ts: Option<u32>,
+    recent: [u32; KEYFRAME_INTERVALS],
+    len: usize,
+    next: usize,
+}
+
+impl KeyframeIntervals {
+    fn keyframe_at(&mut self, timestamp_ms: u32) {
+        if let Some(previous) = self.last_ts {
+            let interval = timestamp_ms.wrapping_sub(previous);
+            // 時刻が戻ったとき（32ビットの一周を除く）は、間隔として数えない。
+            if interval > 0 && interval < u32::MAX / 2 {
+                self.recent[self.next] = interval;
+                self.next = (self.next + 1) % KEYFRAME_INTERVALS;
+                self.len = (self.len + 1).min(KEYFRAME_INTERVALS);
+            }
+        }
+        self.last_ts = Some(timestamp_ms);
+    }
+
+    /// いちばん短い間隔と、いちばん長い間隔。まだ1つも測れていなければ `None`。
+    fn range(&self) -> Option<(u32, u32)> {
+        let recent = &self.recent[..self.len];
+        Some((*recent.iter().min()?, *recent.iter().max()?))
+    }
 }
 
 impl Inner {
@@ -110,6 +144,7 @@ impl Inner {
         self.declared_video = None;
         self.last_video_ts = None;
         self.last_audio_ts = None;
+        self.keyframes = KeyframeIntervals::default();
     }
 }
 
@@ -135,6 +170,8 @@ pub struct SlotView {
     pub audio_codec: Option<AudioCodec>,
     /// 送り手が説明で名乗った映像の形。
     pub declared_video: Option<DeclaredVideo>,
+    /// 直近のキーフレームの間隔の、最短と最長（ミリ秒）。
+    pub keyframe_interval_ms: Option<(u32, u32)>,
     pub last_end_reason: Option<&'static str>,
 }
 
@@ -314,6 +351,9 @@ impl Slot {
                         .fetch_add(1, Ordering::Relaxed);
                 }
                 inner.last_video_ts = Some(message.timestamp_ms);
+                if info.is_keyframe && info.codec.is_verified() {
+                    inner.keyframes.keyframe_at(message.timestamp_ms);
+                }
             }
             Detail::Audio(info) => {
                 inner.audio_codec = Some(info.codec);
@@ -394,6 +434,7 @@ impl Slot {
             video_codec: inner.video_codec,
             audio_codec: inner.audio_codec,
             declared_video: inner.declared_video,
+            keyframe_interval_ms: inner.keyframes.range(),
             last_end_reason: inner.last_end_reason,
         }
     }

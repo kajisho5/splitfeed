@@ -4,7 +4,7 @@
   import { fps, kbps, seconds2, secondsLeft, count } from '../lib/format';
   import { errorText, has, locale, t, type Key } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
-  import type { DestinationState, InputView } from '../lib/types';
+  import type { CheckWarning, DestinationState, InputCheck, InputView } from '../lib/types';
 
   /// 画面に並べる1行。キーなしの配信先は心臓部に載っていないので、ここで行にする。
   export interface Row {
@@ -16,9 +16,16 @@
     sendRateBps: number;
     queueAgeMs: number;
     reconnects: number;
+    /// 「配信を開始」で送り始める対象か（有効で、使う配信セットに入っている）。
+    target: boolean;
   }
 
-  let { input, rows, now }: { input: InputView; rows: Row[]; now: number } = $props();
+  let {
+    input,
+    rows,
+    now,
+    check,
+  }: { input: InputView; rows: Row[]; now: number; check: InputCheck | null } = $props();
 
   type Tone = '' | 'sub' | 'warn' | 'stop';
   type Line = 'solid' | 'dashed' | 'cut';
@@ -26,6 +33,8 @@
     live: { mark: 'dot', tone: '', line: 'solid' },
     connecting: { mark: 'ring', tone: 'sub', line: 'dashed' },
     idle: { mark: 'ring', tone: 'sub', line: 'dashed' },
+    held: { mark: 'ring', tone: 'sub', line: 'dashed' },
+    needs_key: { mark: 'ring', tone: 'sub', line: 'dashed' },
     disabled: { mark: 'ring', tone: 'sub', line: 'dashed' },
     stopping: { mark: 'ring', tone: 'sub', line: 'dashed' },
     backoff: { mark: 'ring', tone: 'warn', line: 'dashed' },
@@ -58,6 +67,75 @@
     return parts.join(' · ');
   });
 
+  /// この入力の先へ、いま送っている（つなぎに行っている途中も含む）配信先があるか。
+  const sending = $derived(
+    rows.some(
+      (row) =>
+        ['connecting', 'live', 'backoff', 'needs_resync', 'stopping'].includes(row.state) ||
+        (row.state === 'needs_attention' && row.reason !== 'keyless'),
+    ),
+  );
+  /// 受けているが、まだどこにも送っていない（線の途中のスイッチが開いている）。
+  const gate = $derived(
+    publishing && !sending && rows.some((row) => row.state === 'held' || row.state === 'needs_key'),
+  );
+
+  const nameOf = (id: string) => rows.find((row) => row.id === id)?.name ?? '';
+
+  function why(warning: CheckWarning): string {
+    const name = nameOf(warning.destination);
+    if (warning.kind === 'keyframe_interval') {
+      return t('check.why.keyframe_interval', { name, limit: fps((warning.limit ?? 0) / 1000) });
+    }
+    if (warning.kind === 'bitrate') {
+      return t('check.why.bitrate', {
+        name,
+        limit: count(warning.limit ?? 0),
+        measured: count(warning.measured ?? 0),
+      });
+    }
+    return t('check.why.portrait_discouraged', { name });
+  }
+
+  const tenth = (ms: number) => (ms / 1000).toFixed(1);
+
+  /// 配信前チェックの行。`whys` があれば、その行に注意の印を付けて理由を下に出す。
+  const checks = $derived.by(() => {
+    const warnings = check?.warnings ?? [];
+    const of = (kinds: string[]) => warnings.filter((w) => kinds.includes(w.kind)).map(why);
+    const unknown = t('check.unknown');
+    const min = input.keyframe_interval_min_ms;
+    const max = input.keyframe_interval_max_ms;
+    let keyframe = unknown;
+    if (min !== null && max !== null) {
+      keyframe =
+        tenth(min) === tenth(max)
+          ? t('check.keyframe.every', { seconds: tenth(max) })
+          : t('check.keyframe.range', { min: tenth(min), max: tenth(max) });
+    }
+    return [
+      {
+        id: 'resolution',
+        value: input.width && input.height ? `${input.width}×${input.height}` : unknown,
+        whys: check?.orientation === 'mismatch' ? [t(`check.why.mismatch.${input.id}`)] : [],
+      },
+      {
+        id: 'framerate',
+        value: input.framerate ? `${fps(input.framerate)} ${t('unit.fps')}` : unknown,
+        whys: [],
+      },
+      {
+        id: 'video',
+        value: input.video_codec ?? unknown,
+        whys: of(['bitrate', 'portrait_discouraged']),
+      },
+      { id: 'keyframe', value: keyframe, whys: of(['keyframe_interval']) },
+      { id: 'audio', value: input.audio_codec ?? unknown, whys: [] },
+    ] as const;
+  });
+  /// 送り始めたあとも出し続ける注意。
+  const notes = $derived(checks.flatMap((row) => row.whys));
+
   function reasonText(row: Row): string {
     const code = row.reason ?? 'unknown';
     const key = `reason.${code}`;
@@ -77,6 +155,9 @@
       return `${reasonText(row)}${joint}${wait}`;
     }
     if (row.state === 'needs_resync') return reasonText(row);
+    if (row.state === 'needs_key') return t('row.needsKey');
+    // ほかが配信中なのに、この配信先だけ待っている。行から始められる。
+    if (row.state === 'held' && publishing && (sending || !row.target)) return t('row.held.late');
     if (row.state === 'needs_attention') {
       const fix = `reason.${row.reason}.fix`;
       const parts = [reasonText(row)];
@@ -105,6 +186,20 @@
     }
   }
 
+  /// 配信のたびに変わるキーの欄。始めたら消す。どこにも保存しない。
+  let keys = $state<Record<string, string>>({});
+
+  async function begin(row: Row) {
+    delete failed[row.id];
+    try {
+      await api.startDestination(row.id, row.state === 'needs_key' ? (keys[row.id] ?? '') : '');
+      delete keys[row.id];
+    } catch (error) {
+      if (error instanceof ApiFailure) failed[row.id] = errorText(error.code);
+      else throw error;
+    }
+  }
+
   // ---- 線 ----
   let group = $state<HTMLElement>();
   let wires = $state<{ width: number; x: number; inY: number; ys: number[] } | null>(null);
@@ -120,10 +215,12 @@
       return Math.round(box.top + box.height / 2 - top);
     };
     const width = svg.getBoundingClientRect().width;
+    // 配信前チェックを出しているあいだは入力の箱が縦に長いので、受信量の数字の高さに線を出す。
+    const rate = gate ? group.querySelector('.rate') : null;
     wires = {
       width,
       x: Math.round(width * 0.39),
-      inY: mid(inputBox),
+      inY: mid(rate ?? inputBox),
       ys: [...group.querySelectorAll('.name')].map(mid),
     };
   }
@@ -132,6 +229,8 @@
   $effect(() => {
     void rows.map((row) => `${row.id}${row.state}${message(row)}`).join();
     void input.state;
+    void gate;
+    void checks.map((row) => `${row.value}${row.whys.join()}`).join();
     measure();
   });
 
@@ -155,7 +254,20 @@
     {#if publishing}
       <div class="state">{t('input.publishing')}</div>
       <div class="rate">{kbps(input.bitrate_bps)}<small>{t('unit.kbps')}</small></div>
-      {#if shape}<div class="shape">{shape}</div>{/if}
+      {#if gate}
+        <dl class="checks" data-testid={`checks-${input.id}`}>
+          {#each checks as row (row.id)}
+            <dt>{t(`check.${row.id}`)}</dt>
+            <dd class:warn={row.whys.length > 0}>
+              <span class={`mark ${row.whys.length > 0 ? 'ring' : 'dot'}`}></span>{row.value}
+            </dd>
+            {#each row.whys as text (text)}<p class="why warn">{text}</p>{/each}
+          {/each}
+        </dl>
+      {:else}
+        {#if shape}<div class="shape">{shape}</div>{/if}
+        {#each notes as text (text)}<p class="note">{text}</p>{/each}
+      {/if}
       {#if input.video_codec_verified === false}
         <p class="note">{t('input.codecUnverified', { codec: input.video_codec ?? '' })}</p>
       {/if}
@@ -174,11 +286,25 @@
       {@const all = [wires.inY, ...wires.ys]}
       {@const stub = Math.min(44, wires.width - wires.x - 20)}
       <g fill="none" stroke-width="2">
-        <path
-          stroke={trunk.stroke}
-          stroke-dasharray={trunk.dash}
-          d={`M0 ${wires.inY}H${wires.x}M${wires.x} ${Math.min(...all)}V${Math.max(...all)}`}
-        />
+        {#if gate}
+          <!-- 開いたスイッチ：入力からの線はここで止まり、先は点線。 -->
+          {@const hinge = Math.max(12, wires.x - 34)}
+          <path stroke={COLOR['']} d={`M0 ${wires.inY}H${hinge - 5}`} />
+          <circle cx={hinge} cy={wires.inY} r="5" stroke={COLOR['']} />
+          <path stroke={COLOR['']} d={`M${hinge + 4} ${wires.inY - 3}L${hinge + 26} ${wires.inY - 20}`} />
+          <circle cx={wires.x - 5} cy={wires.inY} r="5" stroke={COLOR.sub} />
+          <path
+            stroke={COLOR.sub}
+            stroke-dasharray="6 5"
+            d={`M${wires.x} ${Math.min(...all)}V${Math.max(...all)}`}
+          />
+        {:else}
+          <path
+            stroke={trunk.stroke}
+            stroke-dasharray={trunk.dash}
+            d={`M0 ${wires.inY}H${wires.x}M${wires.x} ${Math.min(...all)}V${Math.max(...all)}`}
+          />
+        {/if}
         {#each rows as row, index (row.id)}
           {@const look = LOOK[row.state]}
           {@const y = wires.ys[index] ?? wires.inY}
@@ -208,7 +334,9 @@
           <div class="who">
             <div class="name" title={row.name}>{row.name}</div>
             <div class={`status ${look.tone}`}>
-              <span class={`mark ${look.mark}`}></span>{t(`state.${row.state}`)}
+              <span class={`mark ${look.mark}`}></span>{row.state === 'held' && !row.target
+                ? t('state.held.out')
+                : t(`state.${row.state}`)}
             </div>
           </div>
           <div class="stats">
@@ -234,6 +362,31 @@
           {#if text}
             <div class={`detail ${look.tone}`}>
               <p>{text}{#if failed[row.id]}{joint}{failed[row.id]}{/if}</p>
+              {#if row.state === 'needs_key'}
+                <form
+                  class="actions"
+                  onsubmit={(event) => {
+                    event.preventDefault();
+                    void begin(row);
+                  }}
+                >
+                  <input
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label={t('row.needsKey.field')}
+                    placeholder={t('row.needsKey.field')}
+                    bind:value={keys[row.id]}
+                  />
+                  <button type="submit" disabled={!keys[row.id]}>{t('row.start')}</button>
+                </form>
+              {:else if row.state === 'held'}
+                <div class="actions">
+                  <button onclick={() => begin(row)}>
+                    {row.target ? t('row.start') : t('row.startToo')}
+                  </button>
+                </div>
+              {/if}
               {#if row.state === 'needs_attention'}
                 <div class="actions">
                   <a class="button" href={`#/destinations/${encodeURIComponent(row.id)}`}>
@@ -314,6 +467,41 @@
     font-size: 13px;
     margin-top: 6px;
     overflow-wrap: anywhere;
+  }
+
+  .checks {
+    margin-top: 14px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 14px;
+    row-gap: 4px;
+    font-size: 13px;
+  }
+
+  .checks dt {
+    color: var(--sub);
+    white-space: nowrap;
+  }
+
+  .checks dd {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .checks dd .mark {
+    width: 8px;
+    height: 8px;
+    align-self: center;
+  }
+
+  .checks .why {
+    grid-column: 1 / -1;
+    margin: 2px 0 4px;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+    word-break: auto-phrase;
   }
 
   .wires {
@@ -425,6 +613,16 @@
     font-size: 14px;
   }
 
+  .actions input {
+    width: 240px;
+    font-size: 14px;
+    color: var(--text);
+  }
+
+  .actions button:disabled {
+    color: var(--sub);
+  }
+
   @media (max-width: 1100px) {
     .group {
       grid-template-columns: 190px 110px minmax(0, 1fr);
@@ -476,6 +674,15 @@
 
     .stats {
       column-gap: 12px;
+    }
+
+    .actions {
+      flex-wrap: wrap;
+      flex-basis: 100%;
+    }
+
+    .actions input {
+      width: 100%;
     }
   }
 </style>

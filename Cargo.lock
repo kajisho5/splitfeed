@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "open",
  "rust-embed",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "rand",
@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rand",
  "security-framework",
@@ -2213,7 +2213,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "rand",
@@ -2230,7 +2230,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed-observe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed-rtmp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "thiserror 2.0.21",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "rcgen",
@@ -2266,7 +2266,7 @@ dependencies = [
 
 [[package]]
 name = "splitfeed-translate"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustls",
  "serde",

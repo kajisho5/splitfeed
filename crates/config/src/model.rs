@@ -8,7 +8,10 @@ use splitfeed_core::{InputId, Limits, Scheme};
 use thiserror::Error;
 
 /// いまの設定ファイルの形の番号。
-pub const CURRENT_VERSION: u32 = 1;
+pub const CURRENT_VERSION: u32 = 2;
+
+/// 配信セットの最大数。
+pub const MAX_SETS: usize = 8;
 
 const MAX_NAME_CHARS: usize = 60;
 const MAX_ID_LEN: usize = 32;
@@ -21,7 +24,47 @@ pub struct ConfigFile {
     /// 管理画面を出す場所。同じPCの中だけ。
     pub admin_addr: SocketAddr,
     pub limits: LimitSettings,
+    /// 配信先へ送り始めるきっかけ。番号1のファイルには無く、そのときは「自動」（それまでの動き）。
+    #[serde(default)]
+    pub start_mode: StartMode,
+    /// 配信セット（配信先の組み合わせに名前を付けたもの）。
+    #[serde(default)]
+    pub sets: Vec<SetEntry>,
+    /// 使う配信セット。無ければ、有効な配信先すべて。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_set: Option<String>,
     pub destinations: Vec<DestinationEntry>,
+}
+
+/// 配信先へ送り始めるきっかけ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartMode {
+    /// OBS が送り始めたら、すぐ配信先へ送る。
+    #[default]
+    Auto,
+    /// OBS から受けても送らずに待ち、画面で「配信を開始」を押したら送る。
+    Manual,
+}
+
+/// 配信先のキーの扱い。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialMode {
+    /// いつも同じキーを使う。キーの保存先にしまう。
+    #[default]
+    Saved,
+    /// 配信のたびにキーが変わる。どこにも保存せず、始めるときに入れてもらう。
+    EachTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetEntry {
+    pub id: String,
+    pub name: String,
+    /// 配信先の ID。
+    pub destinations: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +101,28 @@ pub struct DestinationEntry {
     pub host: String,
     pub port: u16,
     pub app: String,
+    #[serde(default)]
+    pub credential: CredentialMode,
+    /// ひな形の名前（[`crate::services`]）。配信前チェックの目安に使う。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+}
+
+/// 配信セットが正しくない理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SetError {
+    #[error("the id must be 1 to 32 lowercase letters, digits or '-'")]
+    Id,
+    #[error("the name must be 1 to 60 characters without control characters")]
+    Name,
+    #[error("the set has no destination")]
+    Empty,
+    #[error("the set names a destination that does not exist")]
+    UnknownDestination,
+    #[error("the set lists the same destination twice")]
+    DuplicateDestination,
+    #[error("the same id is listed twice")]
+    DuplicateId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -76,6 +141,12 @@ pub enum ValidationError {
     Destination { index: usize, reason: &'static str },
     #[error("there are more destinations than the limit")]
     TooManyDestinations,
+    #[error("set {index}: {reason}")]
+    Set { index: usize, reason: SetError },
+    #[error("there are more sets than the limit")]
+    TooManySets,
+    #[error("the active set does not exist")]
+    ActiveSetMissing,
     #[error(transparent)]
     Core(#[from] splitfeed_core::ConfigError),
 }
@@ -90,6 +161,10 @@ impl Default for ConfigFile {
             },
             admin_addr: SocketAddr::from(([127, 0, 0, 1], 8765)),
             limits: LimitSettings::from(&Limits::default()),
+            // 新しく使い始める人は、押すまで送らない。
+            start_mode: StartMode::Manual,
+            sets: Vec::new(),
+            active_set: None,
             destinations: Vec::new(),
         }
     }
@@ -130,23 +205,57 @@ impl LimitSettings {
     }
 }
 
+fn validate_id(id: &str) -> Result<(), &'static str> {
+    if id.is_empty()
+        || id.len() > MAX_ID_LEN
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("the id must be 1 to 32 lowercase letters, digits or '-'");
+    }
+    Ok(())
+}
+
+fn validate_name(name: &str) -> Result<(), &'static str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_CHARS {
+        return Err("the name must be 1 to 60 characters");
+    }
+    if name.chars().any(char::is_control) {
+        return Err("the name contains a control character");
+    }
+    Ok(())
+}
+
+impl SetEntry {
+    /// `known` は、いまある配信先の ID。
+    pub fn validate(&self, known: &[&str]) -> Result<(), SetError> {
+        validate_id(&self.id).map_err(|_| SetError::Id)?;
+        validate_name(&self.name).map_err(|_| SetError::Name)?;
+        if self.destinations.is_empty() {
+            return Err(SetError::Empty);
+        }
+        for (index, id) in self.destinations.iter().enumerate() {
+            if !known.contains(&id.as_str()) {
+                return Err(SetError::UnknownDestination);
+            }
+            if self.destinations[..index].contains(id) {
+                return Err(SetError::DuplicateDestination);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl DestinationEntry {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.id.is_empty()
-            || self.id.len() > MAX_ID_LEN
-            || !self
-                .id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        validate_id(&self.id)?;
+        validate_name(&self.name)?;
+        if let Some(service) = &self.service
+            && crate::services::find(service).is_none()
         {
-            return Err("the id must be 1 to 32 lowercase letters, digits or '-'");
-        }
-        let name = self.name.trim();
-        if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
-            return Err("the name must be 1 to 60 characters");
-        }
-        if self.name.chars().any(char::is_control) {
-            return Err("the name contains a control character");
+            return Err("the service is not known");
         }
         if self.host.is_empty()
             || self.host.len() > 253
@@ -219,7 +328,49 @@ impl ConfigFile {
                 });
             }
         }
+        if self.sets.len() > MAX_SETS {
+            return Err(ValidationError::TooManySets);
+        }
+        let known: Vec<&str> = self.destinations.iter().map(|d| d.id.as_str()).collect();
+        for (index, set) in self.sets.iter().enumerate() {
+            set.validate(&known)
+                .map_err(|reason| ValidationError::Set { index, reason })?;
+            if self.sets[..index].iter().any(|other| other.id == set.id) {
+                return Err(ValidationError::Set {
+                    index,
+                    reason: SetError::DuplicateId,
+                });
+            }
+        }
+        if let Some(active) = &self.active_set
+            && !self.sets.iter().any(|set| &set.id == active)
+        {
+            return Err(ValidationError::ActiveSetMissing);
+        }
         Ok(())
+    }
+
+    /// 番号1のファイルを、いまの形にする。足りない項目は読むときに初期値が入っているので、
+    /// 番号だけを上げる。上げたら `true`。
+    pub fn migrate(&mut self) -> bool {
+        if self.version == 1 {
+            self.version = CURRENT_VERSION;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// いま送る対象の配信先かどうか（使うセットが無ければ、すべてが対象）。
+    pub fn in_active_set(&self, destination: &str) -> bool {
+        match &self.active_set {
+            None => true,
+            Some(active) => self
+                .sets
+                .iter()
+                .find(|set| &set.id == active)
+                .is_some_and(|set| set.destinations.iter().any(|id| id == destination)),
+        }
     }
 }
 
@@ -242,6 +393,8 @@ mod tests {
             host: "live.example.com".to_owned(),
             port: 443,
             app: "app".to_owned(),
+            credential: CredentialMode::Saved,
+            service: None,
         }
     }
 
@@ -283,10 +436,10 @@ mod tests {
         assert!(config.validate().is_err());
 
         let mut config = base();
-        config.version = 2;
+        config.version = 3;
         assert!(matches!(
             config.validate(),
-            Err(ValidationError::NewerVersion { found: 2, .. })
+            Err(ValidationError::NewerVersion { found: 3, .. })
         ));
         config.version = 0;
         assert_eq!(config.validate(), Err(ValidationError::UnknownVersion(0)));
@@ -318,6 +471,84 @@ mod tests {
             }
             assert!(entry.validate().is_err(), "{field}={value}");
         }
+    }
+
+    #[test]
+    fn version_1_files_keep_their_behaviour() {
+        let old = r#"{
+            "version": 1,
+            "ingest": { "addr": "127.0.0.1:1935", "app_name": "live" },
+            "admin_addr": "127.0.0.1:8765",
+            "limits": { "max_destinations": 8, "queue_max_bytes": 33554432,
+                "queue_max_age_ms": 1500, "global_budget_bytes": 268435456,
+                "max_message_size": 16777216, "connect_timeout_ms": 10000,
+                "write_timeout_ms": 5000, "backoff_max_ms": 30000, "drain_timeout_ms": 5000 },
+            "destinations": [ { "id": "d1", "name": "あおぞら動画 メイン", "enabled": true,
+                "input": "landscape", "scheme": "rtmps", "host": "live.example.com",
+                "port": 443, "app": "app" } ]
+        }"#;
+        let mut config: ConfigFile = serde_json::from_str(old).unwrap();
+        assert!(config.validate().is_err(), "not valid until migrated");
+        assert!(config.migrate());
+        config.validate().unwrap();
+        assert_eq!(config.version, CURRENT_VERSION);
+        assert_eq!(config.start_mode, StartMode::Auto, "the old behaviour");
+        assert!(config.sets.is_empty());
+        assert_eq!(config.destinations[0].credential, CredentialMode::Saved);
+        assert!(!config.migrate(), "only once");
+        // 新しく始める人は、押すまで送らない。
+        assert_eq!(ConfigFile::default().start_mode, StartMode::Manual);
+    }
+
+    #[test]
+    fn sets_are_checked() {
+        let mut config = base();
+        config.destinations = vec![destination("d1"), destination("d2")];
+        let set = |id: &str, destinations: &[&str]| SetEntry {
+            id: id.to_owned(),
+            name: "ふだんの2か所".to_owned(),
+            destinations: destinations.iter().map(|d| (*d).to_owned()).collect(),
+        };
+        config.sets = vec![set("s1", &["d1", "d2"]), set("s2", &["d2"])];
+        config.active_set = Some("s2".to_owned());
+        config.validate().unwrap();
+        assert!(!config.in_active_set("d1"));
+        assert!(config.in_active_set("d2"));
+        let text = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<ConfigFile>(&text).unwrap(), config);
+
+        config.active_set = None;
+        assert!(config.in_active_set("d1"));
+
+        for broken in [
+            vec![set("s1", &[])],
+            vec![set("s1", &["nope"])],
+            vec![set("s1", &["d1", "d1"])],
+            vec![set("s1", &["d1"]), set("s1", &["d2"])],
+            vec![set("Bad", &["d1"])],
+        ] {
+            let mut config = config.clone();
+            config.sets = broken;
+            assert!(
+                matches!(config.validate(), Err(ValidationError::Set { .. })),
+                "{:?}",
+                config.sets
+            );
+        }
+        let mut many = config.clone();
+        many.sets = (0..=MAX_SETS)
+            .map(|i| set(&format!("s{i}"), &["d1"]))
+            .collect();
+        assert_eq!(many.validate(), Err(ValidationError::TooManySets));
+        let mut missing = config.clone();
+        missing.active_set = Some("gone".to_owned());
+        assert_eq!(missing.validate(), Err(ValidationError::ActiveSetMissing));
+
+        let mut unknown = config.clone();
+        unknown.destinations[0].service = Some("no-such-service".to_owned());
+        assert!(unknown.validate().is_err());
+        unknown.destinations[0].service = Some("twitch".to_owned());
+        unknown.validate().unwrap();
     }
 
     #[test]

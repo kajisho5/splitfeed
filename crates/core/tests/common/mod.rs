@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use splitfeed_core::snapshot::{DestinationView, InputView};
 use splitfeed_core::{
     Command, DestinationConfig, InputConfig, InputId, Limits, Relay, RelayConfig, Scheme, Secret,
+    StartPolicy,
 };
 use splitfeed_testkit::Recorded;
 use splitfeed_testkit::destination::FakeDestination;
@@ -50,6 +51,8 @@ pub fn destination(id: &str, port: u16, input: InputId) -> DestinationConfig {
         port,
         app: "app".to_owned(),
         stream_key: Secret::new(format!("destination-key-{id}")),
+        start: StartPolicy::WithInput,
+        key_per_session: false,
     }
 }
 

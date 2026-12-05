@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::budget::Budget;
 use crate::command::{Command, CommandError};
 use crate::events::{Event, EventLog, unix_ms};
-use crate::fanout::{Fanout, InputState};
+use crate::fanout::{Fanout, InputState, Phase};
 use crate::ingest;
 use crate::model::{
     ConfigError, DestinationConfig, DestinationState, InputConfig, InputId, RelayConfig, Secret,
@@ -195,6 +195,8 @@ impl Ctx {
                     width: view.declared_video.map(|video| video.width),
                     height: view.declared_video.map(|video| video.height),
                     framerate: view.declared_video.and_then(|video| video.framerate),
+                    keyframe_interval_min_ms: view.keyframe_interval_ms.map(|(min, _)| min),
+                    keyframe_interval_max_ms: view.keyframe_interval_ms.map(|(_, max)| max),
                     timestamp_regressions: counters.timestamp_regressions.load(Ordering::Relaxed),
                     ignored_messages: counters.ignored_messages.load(Ordering::Relaxed),
                 }
@@ -317,8 +319,14 @@ impl Relay {
 
     /// 命令を送る。返事を待たずに戻る。結果は状態の写しと出来事に現れる。
     pub fn send(&self, command: Command) -> Result<(), CommandError> {
-        if let Command::UpsertDestination(destination) = &command {
-            destination.validate()?;
+        match &command {
+            Command::UpsertDestination(destination) => destination.validate()?,
+            Command::UpsertDestinations(destinations) => {
+                for destination in destinations {
+                    destination.validate()?;
+                }
+            }
+            _ => {}
         }
         self.commands
             .try_send(Message::Command(command))
@@ -434,38 +442,46 @@ impl Supervisor {
         match command {
             Command::StartRelay => self.start_ingest().await,
             Command::StopRelay => self.stop_ingest("relay_stopped").await,
-            Command::UpsertDestination(destination) => {
-                if let Err(error) = destination.validate() {
-                    self.ctx.events.record(
-                        "destination_rejected",
-                        None,
-                        Some(&destination.id),
-                        error.to_string(),
-                    );
-                    return;
+            Command::UpsertDestination(destination) => self.upsert(destination),
+            Command::UpsertDestinations(destinations) => {
+                for destination in destinations {
+                    self.upsert(destination);
                 }
-                let previous = self.workers.remove(&destination.id);
-                if previous.is_none()
-                    && self.workers.len() >= self.ctx.config.limits.max_destinations
-                {
-                    self.ctx.events.record(
-                        "destination_rejected",
-                        None,
-                        Some(&destination.id),
-                        "the maximum number of destinations is reached",
-                    );
-                    return;
-                }
-                let previous = previous.map(|handle| {
-                    handle.cancel.cancel();
-                    handle.task
-                });
-                self.spawn_worker(destination, previous);
             }
             Command::RemoveDestination(id) => {
                 if let Some(handle) = self.workers.remove(&id) {
                     handle.cancel.cancel();
                     self.retired.push(handle.task);
+                }
+            }
+            Command::StartDestinations(starts) => {
+                for start in starts {
+                    let Some(handle) = self.workers.get(&start.id) else {
+                        continue;
+                    };
+                    let input = handle.shared.config.input;
+                    let active = matches!(
+                        *self.ctx.fanout.slot(input).phase().borrow(),
+                        Phase::Active { .. }
+                    );
+                    if !active {
+                        // 入力が来る前に予約はさせない。入力が始まるたびに、人が開始を決める。
+                        self.ctx.events.record(
+                            "destination_start_ignored",
+                            Some(input),
+                            Some(&start.id),
+                            "the input is not active",
+                        );
+                        continue;
+                    }
+                    handle.shared.start(start.key);
+                }
+            }
+            Command::StopDestinations(ids) => {
+                for id in ids {
+                    if let Some(handle) = self.workers.get(&id) {
+                        handle.shared.stop();
+                    }
                 }
             }
             Command::RetryDestination(id) => {
@@ -487,6 +503,33 @@ impl Supervisor {
                 ),
             },
         }
+    }
+
+    fn upsert(&mut self, destination: DestinationConfig) {
+        if let Err(error) = destination.validate() {
+            self.ctx.events.record(
+                "destination_rejected",
+                None,
+                Some(&destination.id),
+                error.to_string(),
+            );
+            return;
+        }
+        let previous = self.workers.remove(&destination.id);
+        if previous.is_none() && self.workers.len() >= self.ctx.config.limits.max_destinations {
+            self.ctx.events.record(
+                "destination_rejected",
+                None,
+                Some(&destination.id),
+                "the maximum number of destinations is reached",
+            );
+            return;
+        }
+        let previous = previous.map(|handle| {
+            handle.cancel.cancel();
+            handle.task
+        });
+        self.spawn_worker(destination, previous);
     }
 
     fn spawn_worker(&mut self, destination: DestinationConfig, previous: Option<JoinHandle<()>>) {

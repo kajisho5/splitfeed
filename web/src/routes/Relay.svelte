@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { ApiFailure, api } from '../lib/api';
   import { clock, mib } from '../lib/format';
-  import { locale, t } from '../lib/i18n.svelte';
-  import { live } from '../lib/live.svelte';
+  import { errorText, locale, t } from '../lib/i18n.svelte';
+  import { live, refresh } from '../lib/live.svelte';
+  import FirstRun from './FirstRun.svelte';
   import type { FindingText, InputId, PcCheck } from '../lib/types';
   import Group, { type Row } from './Group.svelte';
 
@@ -25,6 +27,8 @@
       const index = view.order.indexOf(id);
       return index < 0 ? view.order.length : index;
     };
+    const target = (id: string) =>
+      view.broadcast.destinations.find((plan) => plan.id === id)?.target ?? false;
     const all: (Row & { input: InputId })[] = [
       ...view.destinations.map((destination) => ({
         id: destination.id,
@@ -37,6 +41,7 @@
         sendRateBps: destination.send_rate_bps,
         queueAgeMs: destination.queue_age_ms,
         reconnects: destination.reconnects,
+        target: target(destination.id),
       })),
       // キーが無い配信先は心臓部に載っていないので、ここで行にする。
       ...view.keyless.map((keyless) => ({
@@ -49,13 +54,71 @@
         sendRateBps: 0,
         queueAgeMs: 0,
         reconnects: 0,
+        target: target(keyless.id),
       })),
     ].sort((left, right) => place(left.id) - place(right.id));
     return view.inputs.map((input) => ({
       input,
       rows: all.filter((row) => row.input === input.id),
+      check: view.checks.find((check) => check.input === input.id) ?? null,
     }));
   });
+
+  const rows = $derived(groups.flatMap((group) => group.rows));
+  /// いま送っている（つなぎに行っている途中も含む）配信先があるか。
+  const sending = $derived(
+    rows.some(
+      (row) =>
+        ['connecting', 'live', 'backoff', 'needs_resync', 'stopping'].includes(row.state) ||
+        (row.state === 'needs_attention' && row.reason !== 'keyless'),
+    ),
+  );
+  /// 「配信を始める」で、いますぐ送り始められる件数。キー待ちは、行でキーを入れて始める。
+  const startable = $derived(rows.filter((row) => row.target && row.state === 'held').length);
+  const receiving = $derived(view?.inputs.some((input) => input.state !== 'idle') ?? false);
+  /// 受けている入力の、配信前チェックで見つかった件数。
+  const issues = $derived(
+    groups
+      .filter((group) => group.input.state === 'publishing' && group.check)
+      .reduce(
+        (sum, group) =>
+          sum + (group.check?.warnings.length ?? 0) + (group.check?.orientation === 'mismatch' ? 1 : 0),
+        0,
+      ),
+  );
+  const sets = $derived(view?.broadcast.sets ?? []);
+  const manual = $derived(view?.broadcast.start_mode === 'manual');
+
+  let failure = $state('');
+  let busy = $state(false);
+  let askingStop = $state(false);
+
+  async function run(action: () => Promise<unknown>, undo?: () => void) {
+    if (busy) return;
+    busy = true;
+    failure = '';
+    askingStop = false;
+    try {
+      await action();
+      await refresh();
+    } catch (error) {
+      undo?.();
+      if (error instanceof ApiFailure) failure = errorText(error.code);
+      else throw error;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function chooseSet(event: Event) {
+    const select = event.currentTarget as HTMLSelectElement;
+    const before = view?.broadcast.active_set ?? '';
+    // 断られたら、選ぶ前の値に戻す。
+    void run(
+      () => api.activateSet(select.value || null),
+      () => (select.value = before),
+    );
+  }
 
   const empty = $derived(groups.every((group) => group.rows.length === 0));
 
@@ -107,18 +170,45 @@
     </div>
 
     {#if empty}
-      <section class="empty">
-        <h1>{t('relay.empty.title')}</h1>
-        <p class="sub">{t('relay.empty.body')}</p>
-        <a class="button" href="#/destinations/new">{t('relay.empty.action')}</a>
-      </section>
-    {/if}
+      <FirstRun inputs={view.inputs} />
+    {:else}
+      {#each groups as group (group.input.id)}
+        <Group input={group.input} rows={group.rows} {now} check={group.check} />
+      {/each}
 
-    {#each groups as group (group.input.id)}
-      {#if !empty || group.input.state !== 'idle'}
-        <Group input={group.input} rows={group.rows} {now} />
+      {#if failure}<p class="stop failure" role="alert">{failure}</p>{/if}
+
+      {#if startable > 0 || sets.length > 0 || (manual && !sending)}
+        <section class="go" data-testid="go">
+          {#if startable > 0}
+            <button class="start" disabled={busy} onclick={() => run(api.startBroadcast)}>
+              {t('go.start', { count: startable })}
+            </button>
+          {/if}
+          {#if sets.length > 0}
+            <select
+              aria-label={t('go.set')}
+              title={sending ? t('go.set.locked') : undefined}
+              disabled={sending || busy}
+              value={view.broadcast.active_set ?? ''}
+              onchange={chooseSet}
+            >
+              <option value="">{t('go.set')}：{t('go.set.all')}</option>
+              {#each sets as set (set.id)}
+                <option value={set.id}>{t('go.set')}：{set.name}</option>
+              {/each}
+            </select>
+          {/if}
+          {#if startable > 0 && issues > 0}
+            <p class="warn">{t('go.issues', { count: issues })}</p>
+          {:else if !receiving && !sending}
+            <p class="sub">{t('go.waiting')}</p>
+          {:else if sending && sets.length > 0}
+            <p class="sub">{t('go.set.locked')}</p>
+          {/if}
+        </section>
       {/if}
-    {/each}
+    {/if}
   </main>
 
   <footer>
@@ -130,6 +220,19 @@
       <div class={`pc ${pc.tone}`}>
         <span class={`mark ${pc.mark}`}></span>
         <span title={`${t('pc.title')}：${pc.text}`}>{t('pc.title')}：{pc.text}</span>
+      </div>
+    {/if}
+    {#if sending}
+      <div class="end" class:alone={!pc}>
+        {#if askingStop}
+          <span class="ask">{t('go.stop.ask')}</span>
+          <button class="danger" disabled={busy} onclick={() => run(api.stopBroadcast)}>
+            {t('go.stop.confirm')}
+          </button>
+          <button onclick={() => (askingStop = false)}>{t('relay.stop.cancel')}</button>
+        {:else}
+          <button onclick={() => (askingStop = true)}>{t('go.stop')}</button>
+        {/if}
       </div>
     {/if}
   </footer>
@@ -149,12 +252,61 @@
     margin-bottom: 12px;
   }
 
-  .empty {
-    padding: 28px 0 36px;
+  .failure {
+    font-size: 13px;
+    margin-top: 20px;
   }
 
-  .empty p {
-    margin: 8px 0 20px;
+  .go {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 20px;
+    margin-top: 28px;
+    padding-top: 20px;
+    border-top: 1px solid var(--rule);
+  }
+
+  .go .start {
+    min-height: 56px;
+    padding: 0 30px;
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--ground);
+    font-size: 18px;
+    font-weight: 500;
+  }
+
+  .go .start:disabled {
+    background: var(--rule);
+    border-color: var(--rule);
+    color: var(--sub);
+  }
+
+  .go select {
+    width: 220px;
+    min-height: 44px;
+  }
+
+  .go p {
+    font-size: 13px;
+    min-width: 0;
+  }
+
+  .end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    white-space: normal;
+  }
+
+  .end.alone {
+    margin-left: auto;
+  }
+
+  .end .ask {
+    font-size: 13px;
   }
 
   footer {
@@ -203,6 +355,10 @@
       margin-left: 0;
       flex-basis: 100%;
     }
+
+    .end.alone {
+      margin-left: 0;
+    }
   }
 
   @media (max-width: 640px) {
@@ -213,6 +369,27 @@
     footer {
       margin: 24px 20px 0;
       gap: 20px;
+    }
+
+    /* 電話の幅では、開始ボタンを画面の下に留めて、親指で押せるようにする。 */
+    .go {
+      display: contents;
+    }
+
+    .go > * {
+      margin-top: 12px;
+    }
+
+    .go .start {
+      position: sticky;
+      bottom: 12px;
+      width: 100%;
+      margin-top: 28px;
+      box-shadow: 0 0 0 12px var(--ground);
+    }
+
+    .go select {
+      width: 100%;
     }
   }
 </style>

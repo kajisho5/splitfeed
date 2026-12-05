@@ -24,7 +24,7 @@ let inputKey = '';
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ browser }) => {
-  app = await App.start();
+  app = await App.start('upgraded');
   good = await FakeDestination.start('accept');
   refusing = await FakeDestination.start('reject-publish');
   closedPort = await freePort();
@@ -66,7 +66,7 @@ async function addDestination(name: string, url: string) {
   await page.getByLabel('接続先（サーバーURL）').fill(url);
   await page.getByLabel('ストリームキー').fill(DESTINATION_KEY);
   await page.getByRole('button', { name: '保存' }).click();
-  await expect(page.locator('li .name', { hasText: name })).toBeVisible();
+  await expect(page.locator('td .name', { hasText: name })).toBeVisible();
 }
 
 test('合い鍵のないブラウザには、開き方の案内だけを出す', async ({ browser }) => {
@@ -83,7 +83,7 @@ test('受け渡しファイルから開くと管理画面に入れて、ファ�
   const file = await app.dashboardFile();
   expect(existsSync(file)).toBe(true);
   await page.goto(pathToFileURL(file).href);
-  await expect(page.getByRole('heading', { name: '配信先がまだありません' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'はじめての設定' })).toBeVisible();
   // 一回限りのコードは、アドレスにも履歴にも載らない。
   expect(page.url()).toBe(`${app.origin}/`);
   await expect.poll(() => existsSync(file)).toBe(false);
@@ -258,12 +258,12 @@ test('受付の停止は2回押して確かめる', async () => {
 
 test('配信先を削除できる', async () => {
   await page.goto(`${app.origin}/#/destinations`);
-  await page.locator('li', { hasText: 'ひかりライブ' }).getByRole('link', { name: '編集' }).click();
+  await page.locator('tr', { hasText: 'ひかりライブ' }).getByRole('link', { name: '編集' }).click();
   await page.getByRole('button', { name: '削除', exact: true }).click();
   await expect(page.getByText('「ひかりライブ」を削除します。保存したキーも消えます。')).toBeVisible();
   await page.getByRole('button', { name: '削除する' }).click();
-  await expect(page.locator('li .name', { hasText: 'あおぞら動画' })).toBeVisible();
-  await expect(page.locator('li .name', { hasText: 'ひかりライブ' })).toHaveCount(0);
+  await expect(page.locator('td .name', { hasText: 'あおぞら動画' })).toBeVisible();
+  await expect(page.locator('td .name', { hasText: 'ひかりライブ' })).toHaveCount(0);
 });
 
 test('記録ファイルに出来事が残り、キーも入力キーも入っていない', async () => {

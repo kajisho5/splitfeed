@@ -11,6 +11,7 @@
 pub mod assets;
 pub mod auth;
 pub mod canary;
+pub mod checks;
 pub mod guard;
 pub mod routes;
 pub mod service;

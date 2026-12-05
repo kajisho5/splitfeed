@@ -78,6 +78,17 @@ export async function start(): Promise<void> {
   }
 }
 
+/// 設定を変えた直後に、次の1秒を待たずに状態を取り直す。
+export async function refresh(): Promise<void> {
+  try {
+    live.state = await api.state();
+    live.receivedAt = Date.now();
+  } catch (error) {
+    // 届かなければ、流れてくる次の状態に任せる。
+    if (!(error instanceof ApiFailure)) throw error;
+  }
+}
+
 /// アプリに届かなくなったあと、届くようになったらつなぎ直す。
 export function retryLater(): () => void {
   const timer = setInterval(() => {
