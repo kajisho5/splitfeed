@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
-use splitfeed_api::{AppState, Assets, Auth, Loaded, Service, boot};
+use splitfeed_api::{AppState, Around, Assets, Auth, Loaded, Service, boot};
 use splitfeed_config::secrets::{self, SecretStore};
 use splitfeed_config::{MemorySecrets, Store};
 use splitfeed_core::{Command, Relay};
@@ -61,7 +61,19 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// 出そうとした通知を控えるだけの、作り物の通知。
+#[derive(Default)]
+struct Notes(std::sync::Mutex<Vec<splitfeed_observe::alerts::Alert>>);
+
+impl splitfeed_api::Notifier for Notes {
+    fn notify(&self, alert: &splitfeed_observe::alerts::Alert) -> Result<(), String> {
+        self.0.lock().unwrap().push(alert.clone());
+        Ok(())
+    }
+}
+
 struct App {
+    notes: Arc<Notes>,
     port: u16,
     ingest: std::net::SocketAddr,
     auth: Arc<Auth>,
@@ -98,6 +110,8 @@ impl App {
         let relay = Arc::new(Relay::start(started.relay_config, started.destinations).unwrap());
         relay.send(Command::StartRelay).unwrap();
 
+        let notifier = Arc::new(Notes::default());
+        let cancel = CancellationToken::new();
         let service = Arc::new(Service::new(
             Arc::clone(&relay),
             store,
@@ -109,11 +123,18 @@ impl App {
             },
             None,
             tokio::sync::watch::channel(None).1,
+            Around {
+                tls: splitfeed_core::tls::client_config(rustls::RootCertStore::empty()),
+                reports_dir: dir.path().join("reports"),
+                default_recording_dir: dir.path().join("recordings"),
+                utc_offset: time::UtcOffset::UTC,
+                notifier: Some(Arc::clone(&notifier) as Arc<dyn splitfeed_api::Notifier>),
+            },
         ));
+        tokio::spawn(Arc::clone(&service).watch_broadcast(cancel.clone()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let auth = Arc::new(Auth::default());
-        let cancel = CancellationToken::new();
         let state = AppState {
             service,
             auth: Arc::clone(&auth),
@@ -124,6 +145,7 @@ impl App {
         };
         tokio::spawn(splitfeed_api::serve(listener, state, cancel.clone()));
         App {
+            notes: notifier,
             port,
             ingest,
             auth,
@@ -1176,4 +1198,335 @@ async fn manual_start_sets_one_time_keys_and_checks() {
     app.stop().await;
     main.stop().await;
     late.stop().await;
+}
+
+/// 録画、印、配信レポート、回線チェック、通知、設定を通しで確かめる。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recording_markers_reports_line_check_and_alerts() {
+    let app = App::start().await;
+    let login = app.login().await;
+    let fake = FakeDestination::start().await;
+    let videos = app.dir.path().join("videos here");
+
+    // 設定：初めは、置き場所は決めておらず、通知はすべて入。
+    let settings = app.get(&login, "/api/settings").await.json();
+    assert_eq!(settings["recording"]["dir_is_default"], true);
+    assert_eq!(
+        settings["recording"]["dir"],
+        app.dir.path().join("recordings").display().to_string()
+    );
+    assert_eq!(settings["recording"]["with_broadcast"], false);
+    assert_eq!(
+        settings["notify"],
+        serde_json::json!({ "destination": true, "input": true, "recording": true })
+    );
+    assert_eq!(settings["notify_available"], true);
+
+    // 置き場所は、フルパスで、その場で書けることを確かめてから保存する。
+    let reply = app
+        .call(
+            &login,
+            "PUT",
+            "/api/settings/recording",
+            r#"{"dir":"videos/here","with_broadcast":true}"#,
+        )
+        .await;
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.error(), "dir_not_absolute");
+    let blocked = app.dir.path().join("a-file");
+    std::fs::write(&blocked, b"x").unwrap();
+    let reply = app
+        .call(
+            &login,
+            "PUT",
+            "/api/settings/recording",
+            &serde_json::json!({ "dir": blocked.join("under"), "with_broadcast": true })
+                .to_string(),
+        )
+        .await;
+    assert_eq!(reply.status, 422, "{}", reply.body);
+    assert_eq!(reply.error(), "dir_not_writable");
+    let reply = app
+        .call(
+            &login,
+            "PUT",
+            "/api/settings/recording",
+            &serde_json::json!({ "dir": videos, "with_broadcast": true }).to_string(),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["recording"]["dir_is_default"], false);
+    assert!(videos.is_dir(), "the folder is made right away");
+
+    let reply = app
+        .call(
+            &login,
+            "PUT",
+            "/api/settings/notify",
+            r#"{"destination":true,"input":false,"recording":true}"#,
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(app.dir.path().join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["notify"]["input"], false);
+    assert_eq!(saved["recording"]["with_broadcast"], true);
+
+    // ためしの通知。
+    let reply = app.call(&login, "POST", "/api/notify/test", "").await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(
+        app.notes.0.lock().unwrap()[0].kind,
+        splitfeed_observe::alerts::AlertKind::Test
+    );
+
+    // 配信も録画もしていなければ、印は付かない。入力が来ていなければ、録画は始まらない。
+    let reply = app.call(&login, "POST", "/api/markers", "").await;
+    assert_eq!(
+        (reply.status, reply.error().as_str()),
+        (409, "nothing_to_mark")
+    );
+    let reply = app.call(&login, "POST", "/api/recording/start", "").await;
+    assert_eq!(
+        (reply.status, reply.error().as_str()),
+        (409, "nothing_to_record")
+    );
+
+    // 押すまで送らない始め方にして、配信先を1つ作る。
+    let reply = app
+        .call(&login, "PUT", "/api/settings", r#"{"start_mode":"manual"}"#)
+        .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    let reply = app.call(&login, "POST", "/api/line-check", "").await;
+    assert_eq!(
+        (reply.status, reply.error().as_str()),
+        (409, "nothing_to_check")
+    );
+    let created = app
+        .call(
+            &login,
+            "POST",
+            "/api/destinations",
+            &destination_body("みなと配信", fake.port(), DESTINATION_KEY),
+        )
+        .await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let id = created.json()["id"].as_str().unwrap().to_owned();
+
+    // 回線チェック：挨拶まで行って切る。キーは送らない。結果に接続先は入らない。
+    let reply = app.call(&login, "POST", "/api/line-check", "").await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let results = reply.json();
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["id"], id.as_str());
+    assert_eq!(results[0]["failure"], serde_json::Value::Null);
+    assert!(results[0]["elapsed_ms"].is_u64());
+    assert!(!reply.body.contains("127.0.0.1"), "{}", reply.body);
+    assert_eq!(fake.connection_count(), 1);
+    assert!(fake.sessions().iter().all(|session| session.key.is_empty()));
+    // 続けては押せない。
+    let reply = app.call(&login, "POST", "/api/line-check", "").await;
+    assert_eq!(
+        (reply.status, reply.error().as_str()),
+        (409, "line_check_too_soon")
+    );
+
+    // OBS の代わりの送り手。
+    let key_reply = app
+        .call(
+            &login,
+            "POST",
+            "/api/ingest/key",
+            r#"{"input":"landscape"}"#,
+        )
+        .await;
+    let input_key = key_reply.json()["key"].as_str().unwrap().to_owned();
+    let mut source = Publisher::connect(app.ingest, "live", &input_key)
+        .await
+        .expect("publisher accepted");
+    source.preamble().await.unwrap();
+    source.frames(0, 30, 30, 500, None).await.unwrap();
+
+    let state = async || app.get(&login, "/api/state").await.json();
+    let destination_state = async || {
+        state().await["destinations"][0]["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    eventually("the destination to wait", async || {
+        destination_state().await == "held"
+    })
+    .await;
+    assert_eq!(
+        state().await["session"]["started_unix_ms"],
+        serde_json::Value::Null
+    );
+
+    // 配信を始める。「配信を始めたら、録画も始める」なので、録画も始まる。
+    let reply = app.call(&login, "POST", "/api/broadcast/start", "").await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    eventually("the broadcast and the recording to start", async || {
+        let state = state().await;
+        state["destinations"][0]["state"] == "live"
+            && state["recordings"][0]["state"] == "recording"
+            && state["session"]["started_unix_ms"].is_u64()
+    })
+    .await;
+    // 配信中は、回線チェックをしない。
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let reply = app.call(&login, "POST", "/api/line-check", "").await;
+    assert_eq!(
+        (reply.status, reply.error().as_str()),
+        (409, "broadcast_active")
+    );
+
+    // 2秒ぶん送ってから、印を付ける。
+    source.frames(30, 61, 30, 500, None).await.unwrap();
+    eventually("the recording to reach the last frame", async || {
+        state().await["recordings"][0]["position_ms"] == 60 * 33
+    })
+    .await;
+    let reply = app.call(&login, "POST", "/api/markers", "").await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    assert_eq!(reply.json()["recordings"][0]["position_ms"], 60 * 33);
+    let now = state().await;
+    assert_eq!(now["session"]["markers"], 1);
+    assert_eq!(
+        now["session"]["recording_markers"],
+        serde_json::json!([{ "input": "landscape", "markers": 1 }])
+    );
+    let file_name = now["recordings"][0]["file_name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        file_name.starts_with("splitfeed-") && file_name.ends_with("-landscape.flv"),
+        "{file_name}"
+    );
+
+    // 配信先が切れる → 知らせが出る（表示名と起きたことだけ）。入り直す。
+    fake.disconnect_all();
+    eventually("the drop to be announced", async || {
+        app.notes.0.lock().unwrap().iter().any(|alert| {
+            alert.kind == splitfeed_observe::alerts::AlertKind::DestinationDropped
+                && alert.name == "みなと配信"
+        })
+    })
+    .await;
+    eventually("the destination to come back", async || {
+        destination_state().await == "live"
+    })
+    .await;
+    source.frames(91, 30, 30, 500, None).await.unwrap();
+
+    // 配信を終える → レポートができる。録画は、止めるまで続く。
+    let reply = app.call(&login, "POST", "/api/broadcast/stop", "").await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    eventually("the report to be written", async || {
+        app.get(&login, "/api/reports")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    })
+    .await;
+    let list = app.get(&login, "/api/reports").await.json();
+    assert_eq!(list[0]["destinations"], 1);
+    assert_eq!(list[0]["markers"], 1);
+    assert_eq!(list[0]["trouble"], true);
+    let report_id = list[0]["id"].as_str().unwrap().to_owned();
+    let reply = app.get(&login, &format!("/api/reports/{report_id}")).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = reply.json();
+    assert_eq!(report["destinations"][0]["name"], "みなと配信");
+    assert_eq!(report["destinations"][0]["reconnects"], 1);
+    assert_eq!(report["destinations"][0]["last_state"], "live");
+    assert!(report["destinations"][0]["live_ms"].as_u64().unwrap() >= 9000);
+    let kinds: Vec<&str> = report["happenings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|happening| happening["kind"].as_str().unwrap())
+        .collect();
+    for wanted in [
+        "started",
+        "recording_started",
+        "dropped",
+        "reconnected",
+        "stopped",
+    ] {
+        assert!(
+            kinds.contains(&wanted),
+            "{wanted} is missing from {kinds:?}"
+        );
+    }
+    assert_eq!(
+        report["markers"][0]["recordings"][0]["file_name"],
+        file_name.as_str()
+    );
+    assert_eq!(report["recordings"][0]["file_name"], file_name.as_str());
+    // レポートに、キーと接続先は入らない。
+    for secret in [DESTINATION_KEY, input_key.as_str(), "127.0.0.1"] {
+        assert!(!reply.body.contains(secret), "the report leaks {secret}");
+    }
+    assert_eq!(
+        state().await["session"]["started_unix_ms"],
+        serde_json::Value::Null
+    );
+    assert_eq!(state().await["recordings"][0]["state"], "recording");
+
+    // 知らないレポート、名前がおかしいレポート。
+    let reply = app.get(&login, "/api/reports/123").await;
+    assert_eq!(
+        (reply.status, reply.error().as_str()),
+        (404, "report_not_found")
+    );
+    let reply = app.get(&login, "/api/reports/..%2Fconfig").await;
+    assert_eq!(reply.status, 404, "{}", reply.body);
+
+    // 録画を止める。ファイルと、印のファイルが残る。
+    let reply = app.call(&login, "POST", "/api/recording/stop", "").await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    eventually("the recording to close", async || {
+        state().await["recordings"].as_array().unwrap().is_empty()
+    })
+    .await;
+    let tags = splitfeed_testkit::flv::parse(&std::fs::read(videos.join(&file_name)).unwrap())
+        .expect("a readable recording");
+    assert!(tags.len() > 100, "only {} tags", tags.len());
+    let markers =
+        std::fs::read_to_string(videos.join(file_name.replace(".flv", ".markers.txt"))).unwrap();
+    assert_eq!(markers, "00:00:01\n");
+
+    // 入力の知らせは切ってあるので、送り手が消えても知らせない。
+    drop(source);
+    eventually("the input to be lost", async || {
+        state().await["inputs"][0]["state"] != "publishing"
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !app.notes
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|alert| alert.kind == splitfeed_observe::alerts::AlertKind::InputLost)
+    );
+
+    // 認証なしでは、レポートも設定も見えない。
+    let reply = app
+        .raw("GET", "/api/reports", &[("Host", &app.host())], "")
+        .await;
+    assert_eq!(reply.status, 401);
+    let reply = app
+        .raw("GET", "/api/settings", &[("Host", &app.host())], "")
+        .await;
+    assert_eq!(reply.status, 401);
+    app.stop().await;
 }

@@ -5,6 +5,8 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+use splitfeed_observe::alerts::Shape;
+
 use crate::engine::Engine;
 
 const OPEN: &str = "open-dashboard";
@@ -12,10 +14,46 @@ const QUIT: &str = "quit";
 
 enum UserEvent {
     Menu(MenuEvent),
+    /// 常駐アイコンの形を変える。
+    Shape(Shape),
+}
+
+/// 右下に重ねる印。色だけに頼らず、形で分かるようにする。
+/// 輪＝どこかの配信先が入り直しを待っている。四角＝人が見る必要がある。
+fn badge(shape: Shape, x: u32, y: u32) -> Option<[u8; 4]> {
+    const GROUND: [u8; 4] = [0x20, 0x26, 0x2b, 0xff];
+    const WARN: [u8; 4] = [0xf0, 0xb4, 0x29, 0xff];
+    const STOP: [u8; 4] = [0xff, 0x6b, 0x5e, 0xff];
+    // 印の中心は (46, 46)。まわりに地を残して、線と離す。
+    let dx = i64::from(x) - 46;
+    let dy = i64::from(y) - 46;
+    match shape {
+        Shape::Normal => None,
+        Shape::Retrying => {
+            let distance = dx * dx + dy * dy;
+            if (8 * 8..=13 * 13).contains(&distance) {
+                Some(WARN)
+            } else if distance <= 16 * 16 {
+                Some(GROUND)
+            } else {
+                None
+            }
+        }
+        Shape::Attention => {
+            let reach = dx.abs().max(dy.abs());
+            if reach <= 11 {
+                Some(STOP)
+            } else if reach <= 14 {
+                Some(GROUND)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// アイコンの絵。1本の線が3本に分かれる形。明るいトレイでも暗いトレイでも見えるよう、地を付ける。
-fn icon() -> Result<Icon, tray_icon::BadIcon> {
+fn icon(shape: Shape) -> Result<Icon, tray_icon::BadIcon> {
     const SIZE: u32 = 64;
     const GROUND: [u8; 4] = [0x20, 0x26, 0x2b, 0xff];
     const LINE: [u8; 4] = [0xe8, 0xec, 0xee, 0xff];
@@ -31,6 +69,8 @@ fn icon() -> Result<Icon, tray_icon::BadIcon> {
             let corner = !inner.contains(&x) && !inner.contains(&y);
             let pixel = if corner {
                 [0, 0, 0, 0]
+            } else if let Some(pixel) = badge(shape, x, y) {
+                pixel
             } else if trunk || spine || branch {
                 LINE
             } else {
@@ -40,6 +80,17 @@ fn icon() -> Result<Icon, tray_icon::BadIcon> {
         }
     }
     Icon::from_rgba(rgba, SIZE, SIZE)
+}
+
+/// アイコンに添える説明。
+fn tooltip(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Normal => "SPLITFEED",
+        Shape::Retrying => {
+            "SPLITFEED：入り直し待ちの配信先があります / a destination is reconnecting"
+        }
+        Shape::Attention => "SPLITFEED：確かめることがあります / something needs your attention",
+    }
 }
 
 fn build() -> Result<TrayIcon, Box<dyn std::error::Error>> {
@@ -64,7 +115,7 @@ fn build() -> Result<TrayIcon, Box<dyn std::error::Error>> {
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(true)
         .with_tooltip("SPLITFEED")
-        .with_icon(icon()?)
+        .with_icon(icon(Shape::Normal)?)
         .build()?)
 }
 
@@ -96,6 +147,12 @@ pub fn run(engine: Engine) -> ! {
         let _ = proxy.send_event(UserEvent::Menu(event));
     })));
 
+    let shapes = event_loop.create_proxy();
+    engine.follow_shape(move |shape| {
+        // 送れないのは、終了の途中だけ。
+        let _ = shapes.send_event(UserEvent::Shape(shape));
+    });
+
     let mut engine = Some(engine);
     let mut tray: Option<TrayIcon> = None;
     event_loop.run(move |event, _, control_flow| {
@@ -118,6 +175,22 @@ pub fn run(engine: Engine) -> ! {
                     *control_flow = ControlFlow::ExitWithCode(1);
                 }
             },
+            Event::UserEvent(UserEvent::Shape(shape)) => {
+                if let Some(tray) = &tray {
+                    let drawn = icon(shape)
+                        .map_err(|error| error.to_string())
+                        .and_then(|icon| {
+                            tray.set_icon(Some(icon)).map_err(|error| error.to_string())
+                        })
+                        .and_then(|()| {
+                            tray.set_tooltip(Some(tooltip(shape)))
+                                .map_err(|error| error.to_string())
+                        });
+                    if let Err(error) = drawn {
+                        eprintln!("splitfeed: the tray icon could not be changed: {error}");
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::Menu(event)) => {
                 if event.id == OPEN {
                     if let Some(engine) = &engine {

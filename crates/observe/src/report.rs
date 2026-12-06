@@ -248,6 +248,11 @@ impl Tracker {
         Ok(marker)
     }
 
+    /// 見張りをやめる。配信中だったら、そこまでのレポートを返す。
+    pub fn close(&mut self, at_unix_ms: u64) -> Option<Report> {
+        self.live.take().map(|live| live.finish(at_unix_ms))
+    }
+
     /// 新しい状態の写しと出来事を読む。`events` は古い順。配信が終わったら、そのレポートを返す。
     pub fn observe(&mut self, snapshot: &Snapshot, events: &[Event]) -> Option<Report> {
         let fresh: Vec<&Event> = events
@@ -401,21 +406,27 @@ impl Live {
         let (kind, reason) = match event.code {
             "destination_state" => {
                 let state = event.detail.split(' ').next().unwrap_or("");
-                let again = event
+                let reason = event
+                    .detail
+                    .split_once('(')
+                    .and_then(|(_, rest)| code(rest));
+                let tally = event
                     .destination
                     .as_ref()
-                    .and_then(|id| self.tallies.get(id))
-                    .is_some_and(|tally| tally.was_live);
+                    .and_then(|id| self.tallies.get_mut(id));
+                let again = tally.as_ref().is_some_and(|tally| tally.was_live);
+                // 1秒ごとの写しのあいだに起きて消えた様子も、終わったときの様子として控える。
+                if let Some(tally) = tally
+                    && sending(state)
+                    && state != "stopping"
+                {
+                    state.clone_into(&mut tally.report.last_state);
+                    tally.report.last_reason.clone_from(&reason);
+                }
                 match state {
                     "live" if again => (HappeningKind::Reconnected, None),
                     "live" => (HappeningKind::Started, None),
-                    "needs_attention" | "needs_resync" => (
-                        HappeningKind::Attention,
-                        event
-                            .detail
-                            .split_once('(')
-                            .and_then(|(_, rest)| code(rest)),
-                    ),
+                    "needs_attention" | "needs_resync" => (HappeningKind::Attention, reason),
                     "stopping" => (HappeningKind::Stopped, None),
                     _ => return,
                 }
@@ -532,7 +543,7 @@ impl ReportStore {
                 ids.push((number, id.to_owned()));
             }
         }
-        ids.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        ids.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
         Ok(ids.into_iter().map(|(_, id)| id).collect())
     }
 
@@ -775,6 +786,50 @@ mod tests {
             report.happenings[0].reason.as_deref(),
             Some("auth_rejected")
         );
+    }
+
+    /// 1秒ごとの写しのあいだに入り直して、すぐ止めた。終わったときの様子は「配信中」。
+    #[test]
+    fn a_reconnect_between_two_snapshots_still_counts() {
+        let mut tracker = Tracker::default();
+        let mut a = destination("d-a", "みなと配信", "live");
+        tracker.observe(&snapshot(T0, &[&a], &[]), &[]);
+        a.state = "backoff";
+        let mut events = vec![event(
+            1,
+            T0 + 500,
+            "destination_state",
+            Some("d-a"),
+            "backoff",
+        )];
+        tracker.observe(&snapshot(T0 + 1000, &[&a], &[]), &events);
+        a.state = "held";
+        events.push(event(
+            2,
+            T0 + 1200,
+            "destination_state",
+            Some("d-a"),
+            "live",
+        ));
+        events.push(event(
+            3,
+            T0 + 1700,
+            "destination_state",
+            Some("d-a"),
+            "stopping",
+        ));
+        events.push(event(
+            4,
+            T0 + 1800,
+            "destination_state",
+            Some("d-a"),
+            "held",
+        ));
+        let report = tracker
+            .observe(&snapshot(T0 + 2000, &[&a], &[]), &events)
+            .unwrap();
+        assert_eq!(report.destinations[0].last_state, "live");
+        assert_eq!(report.destinations[0].last_reason, None);
     }
 
     #[test]
