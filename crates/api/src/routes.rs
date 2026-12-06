@@ -72,6 +72,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/notify/test", post(notify_test))
         .route("/api/recording/start", post(recording_start))
         .route("/api/recording/stop", post(recording_stop))
+        .route("/api/recording/{input}/stop", post(recording_stop_one))
         .route("/api/recording/open-folder", post(recording_open_folder))
         .route("/api/markers", post(marker_add))
         .route("/api/line-check", post(line_check))
@@ -490,6 +491,14 @@ async fn recording_open_folder(State(state): State<AppState>) -> Result<StatusCo
 
 async fn recording_start(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     state.service.start_recording()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn recording_stop_one(
+    State(state): State<AppState>,
+    Path(input): Path<splitfeed_core::InputId>,
+) -> Result<StatusCode, ApiError> {
+    state.service.stop_recording_of(input)?;
     Ok(StatusCode::ACCEPTED)
 }
 

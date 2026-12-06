@@ -96,6 +96,121 @@ export interface StateView {
   notices: Notice[];
   broadcast: BroadcastView;
   checks: InputCheck[];
+  recordings: RecordingRow[];
+  session: SessionView;
+}
+
+/// 録画1本。録っていないあいだは、一覧に無い。
+export interface RecordingRow {
+  input: InputId;
+  state: 'starting' | 'recording' | 'failed';
+  reason: string | null;
+  dir: string;
+  file_name: string;
+  started_unix_ms: number;
+  written_bytes: number;
+  /// 録画の先頭からの時間。
+  position_ms: number;
+  queue_bytes: number;
+  queue_age_ms: number;
+}
+
+export interface SessionView {
+  /// 配信中なら、最初の配信先へ送り始めた時刻。
+  started_unix_ms: number | null;
+  markers: number;
+  recording_markers: { input: InputId; markers: number }[];
+  /// 最後に保存したレポートの名前（この起動のあいだ）。
+  last_report: string | null;
+}
+
+/// 回線チェックの、配信先1件ぶんの結果。
+export interface LineResult {
+  id: string;
+  failure: string | null;
+  elapsed_ms: number;
+}
+
+export interface NotifySettings {
+  destination: boolean;
+  input: boolean;
+  recording: boolean;
+}
+
+export interface Settings {
+  start_mode: StartMode;
+  recording: {
+    dir: string;
+    dir_is_default: boolean;
+    with_broadcast: boolean;
+    free_bytes: number | null;
+    min_free_bytes: number;
+  };
+  notify: NotifySettings;
+  notify_available: boolean;
+  can_open_folder: boolean;
+}
+
+export interface ReportSummary {
+  id: string;
+  started_unix_ms: number;
+  ended_unix_ms: number;
+  destinations: number;
+  markers: number;
+  trouble: boolean;
+}
+
+export type HappeningKind =
+  | 'started'
+  | 'dropped'
+  | 'reconnected'
+  | 'attention'
+  | 'stopped'
+  | 'input_lost'
+  | 'input_back'
+  | 'input_ended'
+  | 'recording_started'
+  | 'recording_stopped'
+  | 'recording_failed';
+
+export interface Happening {
+  at_unix_ms: number;
+  kind: HappeningKind;
+  destination: string | null;
+  input: InputId | null;
+  reason: string | null;
+}
+
+export interface Marker {
+  at_unix_ms: number;
+  recordings: { input: InputId; file_name: string; position_ms: number }[];
+}
+
+export interface Report {
+  id: string;
+  started_unix_ms: number;
+  ended_unix_ms: number;
+  destinations: {
+    name: string;
+    input: InputId;
+    live_ms: number;
+    sent_bytes: number;
+    average_bps: number;
+    reconnects: number;
+    overflows: number;
+    last_state: string;
+    last_reason: string | null;
+  }[];
+  happenings: Happening[];
+  happenings_dropped: number;
+  markers: Marker[];
+  recordings: {
+    input: InputId;
+    file_name: string;
+    bytes: number;
+    duration_ms: number;
+    failure: string | null;
+  }[];
 }
 
 export type StartMode = 'auto' | 'manual';

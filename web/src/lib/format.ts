@@ -44,3 +44,31 @@ export function timeOfDay(unixMs: number): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
+
+/// 時間の長さ。1時間より短ければ 42:10、長ければ 1:12:05。
+export function span(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const hours = Math.floor(total / 3600);
+  const rest = `${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+  return hours > 0 ? `${hours}:${rest}` : rest;
+}
+
+/// 録画の先頭からの時間（いつも 0:12:34 の形）。
+export function position(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${Math.floor(total / 3600)}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+}
+
+/// ファイルの大きさ。1 GB より小さければ MB で。OS の表示と同じく、1 GB = 1024 MB で数える。
+export function size(bytes: number): { value: string; unit: 'GB' | 'MB' } {
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) return { value: gb.toFixed(1), unit: 'GB' };
+  return { value: grouped.format(Math.round(bytes / 1024 ** 2)), unit: 'MB' };
+}
+
+/// 空き容量（GB、整数）。
+export function wholeGb(bytes: number): string {
+  return grouped.format(Math.floor(bytes / 1024 ** 3));
+}

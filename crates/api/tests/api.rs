@@ -1467,6 +1467,11 @@ async fn recording_markers_reports_line_check_and_alerts() {
     assert_eq!(list[0]["markers"], 1);
     assert_eq!(list[0]["trouble"], true);
     let report_id = list[0]["id"].as_str().unwrap().to_owned();
+    // 画面は、状態に載るこの名前で、新しいレポートに気づく。
+    eventually("the state to name the new report", async || {
+        state().await["session"]["last_report"] == report_id.as_str()
+    })
+    .await;
     let reply = app.get(&login, &format!("/api/reports/{report_id}")).await;
     assert_eq!(reply.status, 200, "{}", reply.body);
     let report = reply.json();
@@ -1517,7 +1522,20 @@ async fn recording_markers_reports_line_check_and_alerts() {
     assert_eq!(reply.status, 404, "{}", reply.body);
 
     // 録画を止める。ファイルと、印のファイルが残る。
-    let reply = app.call(&login, "POST", "/api/recording/stop", "").await;
+    // 録っていない入力を止めても、録画は続く。知らない入力は断る。
+    let reply = app
+        .call(&login, "POST", "/api/recording/portrait/stop", "")
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    let reply = app
+        .call(&login, "POST", "/api/recording/sideways/stop", "")
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.body);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(state().await["recordings"].as_array().unwrap().len(), 1);
+    let reply = app
+        .call(&login, "POST", "/api/recording/landscape/stop", "")
+        .await;
     assert_eq!(reply.status, 202, "{}", reply.body);
     eventually("the recording to close", async || {
         state().await["recordings"].as_array().unwrap().is_empty()
@@ -1529,6 +1547,9 @@ async fn recording_markers_reports_line_check_and_alerts() {
     let markers =
         std::fs::read_to_string(videos.join(file_name.replace(".flv", ".markers.txt"))).unwrap();
     assert_eq!(markers, "00:00:01\n");
+    // 録っていないときに「すべて止める」を送っても、困らない。
+    let reply = app.call(&login, "POST", "/api/recording/stop", "").await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
 
     // 入力の知らせは切ってあるので、送り手が消えても知らせない。
     drop(source);

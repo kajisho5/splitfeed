@@ -376,6 +376,8 @@ pub struct Service {
     pub(crate) shape: watch::Sender<Shape>,
     /// 最後に回線を確かめた時刻。
     pub(crate) last_line_check: Mutex<Option<std::time::Instant>>,
+    /// この起動のあいだに、最後に保存したレポートの名前。
+    pub(crate) last_report: Mutex<Option<String>>,
 }
 
 /// 窓口が外から受け取るもの（このPCの様子と、本体が用意する道具）。
@@ -433,6 +435,7 @@ impl Service {
             reports: ReportStore::new(around.reports_dir.clone()),
             shape: watch::Sender::new(Shape::Normal),
             last_line_check: Mutex::new(None),
+            last_report: Mutex::new(None),
             around,
         }
     }

@@ -48,6 +48,8 @@ pub struct SessionView {
     pub markers: usize,
     /// 録画ごとの、付けた印の数。
     pub recording_markers: Vec<RecordingMarkers>,
+    /// この起動のあいだに、最後に保存したレポートの名前。画面が、新しいレポートに気づくのに使う。
+    pub last_report: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -124,6 +126,7 @@ impl Service {
                     markers: tracker.file_markers(&view.file_name),
                 })
                 .collect(),
+            last_report: self.last_report.lock().expect("report lock").clone(),
         }
     }
 
@@ -186,6 +189,11 @@ impl Service {
             self.relay.send(Command::StopRecording(input))?;
         }
         Ok(())
+    }
+
+    /// 入力1つぶんの録画を止める（止まった録画の知らせを片づけるのにも使う）。
+    pub fn stop_recording_of(&self, input: InputId) -> Result<(), ApiError> {
+        Ok(self.relay.send(Command::StopRecording(input))?)
     }
 
     /// 「ここ切り抜き」。いまの時刻を控える。録画中なら、録画の先頭からの時間もファイルに書く。
@@ -408,12 +416,13 @@ impl Service {
 
     async fn keep(self: &Arc<Self>, report: Report) {
         let service = Arc::clone(self);
+        let id = report.id.clone();
         let saved = tokio::task::spawn_blocking(move || {
             service.reports.save(&report).map_err(|e| e.kind())
         })
         .await;
         match saved {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => *self.last_report.lock().expect("report lock") = Some(id),
             Ok(Err(kind)) => self.relay.note("report_save_failed", kind.to_string()),
             Err(error) => self.relay.note("report_save_failed", error.to_string()),
         }
