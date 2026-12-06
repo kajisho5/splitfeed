@@ -8,7 +8,7 @@ use splitfeed_core::{InputId, Limits, Scheme};
 use thiserror::Error;
 
 /// いまの設定ファイルの形の番号。
-pub const CURRENT_VERSION: u32 = 2;
+pub const CURRENT_VERSION: u32 = 3;
 
 /// 配信セットの最大数。
 pub const MAX_SETS: usize = 8;
@@ -34,6 +34,62 @@ pub struct ConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_set: Option<String>,
     pub destinations: Vec<DestinationEntry>,
+    /// 録画。番号2までのファイルには無く、そのときは初めの値。
+    #[serde(default)]
+    pub recording: RecordingSettings,
+    /// 落ちたときの通知。番号2までのファイルには無く、そのときはすべて入。
+    #[serde(default)]
+    pub notify: NotifySettings,
+}
+
+/// 録画の設定。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordingSettings {
+    /// 置くフォルダ。空なら、初めの場所（Windows は「ビデオ」、Mac は「ムービー」の下の `SPLITFEED`）。
+    pub dir: String,
+    /// 配信を始めたら、録画も始める。
+    pub with_broadcast: bool,
+}
+
+/// 何を通知するか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifySettings {
+    /// 配信先が切れた、要確認になった。
+    pub destination: bool,
+    /// OBS からの入力が切れた。
+    pub input: bool,
+    /// 録画が止まった。
+    pub recording: bool,
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        Self {
+            destination: true,
+            input: true,
+            recording: true,
+        }
+    }
+}
+
+/// 録画を置くフォルダの文字数の上限。
+pub const MAX_DIR_CHARS: usize = 1024;
+
+impl RecordingSettings {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.dir.is_empty() {
+            return Ok(());
+        }
+        if self.dir.chars().count() > MAX_DIR_CHARS || self.dir.chars().any(char::is_control) {
+            return Err("the folder is too long or contains a control character");
+        }
+        if !std::path::Path::new(&self.dir).is_absolute() {
+            return Err("the folder must be a full path");
+        }
+        Ok(())
+    }
 }
 
 /// 配信先へ送り始めるきっかけ。
@@ -147,6 +203,8 @@ pub enum ValidationError {
     TooManySets,
     #[error("the active set does not exist")]
     ActiveSetMissing,
+    #[error("recording: {0}")]
+    Recording(&'static str),
     #[error(transparent)]
     Core(#[from] splitfeed_core::ConfigError),
 }
@@ -166,6 +224,8 @@ impl Default for ConfigFile {
             sets: Vec::new(),
             active_set: None,
             destinations: Vec::new(),
+            recording: RecordingSettings::default(),
+            notify: NotifySettings::default(),
         }
     }
 }
@@ -347,13 +407,16 @@ impl ConfigFile {
         {
             return Err(ValidationError::ActiveSetMissing);
         }
+        self.recording
+            .validate()
+            .map_err(ValidationError::Recording)?;
         Ok(())
     }
 
-    /// 番号1のファイルを、いまの形にする。足りない項目は読むときに初期値が入っているので、
+    /// 番号1と2のファイルを、いまの形にする。足りない項目は読むときに初期値が入っているので、
     /// 番号だけを上げる。上げたら `true`。
     pub fn migrate(&mut self) -> bool {
-        if self.version == 1 {
+        if matches!(self.version, 1 | 2) {
             self.version = CURRENT_VERSION;
             true
         } else {
@@ -436,10 +499,10 @@ mod tests {
         assert!(config.validate().is_err());
 
         let mut config = base();
-        config.version = 3;
+        config.version = CURRENT_VERSION + 1;
         assert!(matches!(
             config.validate(),
-            Err(ValidationError::NewerVersion { found: 3, .. })
+            Err(ValidationError::NewerVersion { found: 4, .. })
         ));
         config.version = 0;
         assert_eq!(config.validate(), Err(ValidationError::UnknownVersion(0)));
@@ -498,6 +561,46 @@ mod tests {
         assert!(!config.migrate(), "only once");
         // 新しく始める人は、押すまで送らない。
         assert_eq!(ConfigFile::default().start_mode, StartMode::Manual);
+    }
+
+    #[test]
+    fn version_2_files_get_the_recording_and_notify_defaults() {
+        let mut old = serde_json::to_value(base()).unwrap();
+        old["version"] = 2.into();
+        old["start_mode"] = "manual".into();
+        for added in ["recording", "notify"] {
+            old.as_object_mut().unwrap().remove(added);
+        }
+        let mut config: ConfigFile = serde_json::from_value(old).unwrap();
+        assert!(config.validate().is_err(), "not valid until migrated");
+        assert!(config.migrate());
+        config.validate().unwrap();
+        assert_eq!(config.version, CURRENT_VERSION);
+        assert_eq!(config.start_mode, StartMode::Manual, "kept as it was");
+        assert_eq!(config.recording, RecordingSettings::default());
+        assert!(!config.recording.with_broadcast);
+        assert_eq!(
+            config.notify,
+            NotifySettings {
+                destination: true,
+                input: true,
+                recording: true
+            }
+        );
+    }
+
+    #[test]
+    fn the_recording_folder_must_be_a_full_path() {
+        let mut config = base();
+        config.recording.dir = "videos/here".to_owned();
+        assert!(matches!(
+            config.validate(),
+            Err(ValidationError::Recording(_))
+        ));
+        config.recording.dir = std::env::temp_dir().display().to_string();
+        config.validate().unwrap();
+        config.recording.dir.push('\u{7}');
+        assert!(config.validate().is_err());
     }
 
     #[test]

@@ -15,7 +15,7 @@ serde_json.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
 tokio-util.workspace = true
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 
 [dev-dependencies]
 tempfile.workspace = true

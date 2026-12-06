@@ -338,6 +338,33 @@ mod tests {
     }
 
     #[test]
+    fn a_version_2_file_is_upgraded_and_the_original_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut old = serde_json::to_value(with_destination("みなと配信")).unwrap();
+        old["version"] = 2.into();
+        for added in ["recording", "notify"] {
+            old.as_object_mut().unwrap().remove(added);
+        }
+        let original = serde_json::to_string_pretty(&old).unwrap();
+        fs::write(store.path(FILE), &original).unwrap();
+
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded.config.version, crate::model::CURRENT_VERSION);
+        assert_eq!(loaded.config.destinations[0].name, "みなと配信");
+        assert!(loaded.config.notify.destination);
+        assert_eq!(loaded.config.recording.dir, "");
+        assert_eq!(
+            fs::read_to_string(store.path(BEFORE_MIGRATION)).unwrap(),
+            original
+        );
+        assert_eq!(
+            read_valid(&store.path(FILE)).unwrap().unwrap(),
+            (loaded.config, false)
+        );
+    }
+
+    #[test]
     fn when_both_are_damaged_nothing_is_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

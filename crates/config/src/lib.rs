@@ -13,8 +13,8 @@ pub mod services;
 pub mod store;
 
 pub use model::{
-    ConfigFile, CredentialMode, DestinationEntry, IngestSettings, LimitSettings, SetEntry,
-    SetError, StartMode, ValidationError,
+    ConfigFile, CredentialMode, DestinationEntry, IngestSettings, LimitSettings, NotifySettings,
+    RecordingSettings, SetEntry, SetError, StartMode, ValidationError,
 };
 pub use secrets::{MemorySecrets, SecretError, SecretStore};
 pub use services::Service;
