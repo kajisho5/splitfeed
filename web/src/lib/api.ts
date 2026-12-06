@@ -6,7 +6,13 @@ import type {
   Diagnostics,
   IngestInfo,
   InputId,
+  LineResult,
+  Marker,
+  NotifySettings,
+  Report,
+  ReportSummary,
   Service,
+  Settings,
   SessionInfo,
   SetEntry,
   StartMode,
@@ -102,6 +108,21 @@ export const api = {
   services: () => json<Service[]>('GET', '/api/services'),
   updateSettings: (startMode: StartMode) =>
     request('PUT', '/api/settings', { start_mode: startMode }),
+  settings: () => json<Settings>('GET', '/api/settings'),
+  updateRecording: (dir: string, withBroadcast: boolean) =>
+    json<Settings>('PUT', '/api/settings/recording', { dir, with_broadcast: withBroadcast }),
+  updateNotify: (notify: NotifySettings) => json<Settings>('PUT', '/api/settings/notify', notify),
+  testNotification: () => request('POST', '/api/notify/test'),
+  startRecording: () => request('POST', '/api/recording/start'),
+  stopRecording: () => request('POST', '/api/recording/stop'),
+  /// 入力1つぶんだけ止める（止まった録画の知らせを片づける）。
+  stopRecordingOf: (input: InputId) => request('POST', `/api/recording/${input}/stop`),
+  openRecordingFolder: () => request('POST', '/api/recording/open-folder'),
+  mark: () => json<Marker>('POST', '/api/markers'),
+  /// 配信先ごとに、つながるかを確かめる。キーは送らない。
+  lineCheck: () => json<LineResult[]>('POST', '/api/line-check'),
+  reports: () => json<ReportSummary[]>('GET', '/api/reports'),
+  report: (id: string) => json<Report>('GET', `/api/reports/${encodeURIComponent(id)}`),
   ingest: () => json<IngestInfo>('GET', '/api/ingest'),
   regenerateInputKey: (input: InputId) =>
     json<{ input: InputId; key: string }>('POST', '/api/ingest/key', { input }),

@@ -36,3 +36,27 @@ pub fn data_dir() -> Option<PathBuf> {
             .map(|base| base.join("splitfeed"))
     }
 }
+
+/// 録画の置き場所を決めていないときに使うフォルダ。
+///
+/// - Windows：`%USERPROFILE%\Videos\SPLITFEED`（「ビデオ」の下）
+/// - macOS：`~/Movies/SPLITFEED`（「ムービー」の下）
+/// - ほか：`~/Videos/SPLITFEED`
+///
+/// データの置き場を環境変数で変えているとき（テストなど）と、上の場所を決められないときは、
+/// データの置き場の下の `recordings`。
+pub fn default_recording_dir(data_dir: &std::path::Path) -> PathBuf {
+    let videos = if non_empty(DATA_DIR_ENV).is_some() {
+        None
+    } else if cfg!(windows) {
+        non_empty("USERPROFILE").map(|home| home.join("Videos"))
+    } else if cfg!(target_os = "macos") {
+        non_empty("HOME").map(|home| home.join("Movies"))
+    } else {
+        non_empty("HOME").map(|home| home.join("Videos"))
+    };
+    match videos {
+        Some(videos) => videos.join("SPLITFEED"),
+        None => data_dir.join("recordings"),
+    }
+}

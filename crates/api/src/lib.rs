@@ -12,11 +12,13 @@ pub mod assets;
 pub mod auth;
 pub mod canary;
 pub mod checks;
+pub mod extras;
 pub mod guard;
 pub mod routes;
 pub mod service;
 
 pub use assets::Assets;
 pub use auth::Auth;
+pub use extras::{FolderOpener, Notifier};
 pub use routes::{AppState, router, serve};
-pub use service::{Boot, BootError, Loaded, Notice, Service, boot};
+pub use service::{Around, Boot, BootError, Loaded, Notice, Service, boot};

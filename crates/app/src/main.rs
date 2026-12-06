@@ -10,6 +10,8 @@ mod assets;
 mod engine;
 mod handoff;
 mod headless;
+#[cfg(any(windows, target_os = "macos", test))]
+mod notify;
 mod paths;
 mod problem;
 #[cfg(any(windows, target_os = "macos"))]
@@ -17,7 +19,7 @@ mod tray;
 
 use std::process::ExitCode;
 
-use engine::{Engine, StartError};
+use engine::{Engine, Options, StartError};
 
 const USAGE: &str = "usage: splitfeed [--headless] [--version]";
 
@@ -57,7 +59,17 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    let engine = match Engine::start(&data_dir) {
+    // ほかの仕事（スレッド）を始める前に聞く。始めたあとでは、OS によっては安全に聞けない。
+    let utc_offset = time::UtcOffset::current_local_offset().unwrap_or_else(|_| {
+        eprintln!("splitfeed: the local time zone could not be read; recordings are named in UTC");
+        time::UtcOffset::UTC
+    });
+    let options = Options {
+        utc_offset,
+        notifier: notifier(headless),
+        opener: opener(headless),
+    };
+    let engine = match Engine::start(&data_dir, options) {
         Ok(engine) => engine,
         Err(error) => {
             report(Some(&data_dir), &error, !headless);
@@ -75,6 +87,28 @@ fn main() -> ExitCode {
         };
     }
     run_tray(engine)
+}
+
+/// PC の通知を出す道具。常駐アイコンを出す起動の仕方のときだけ。
+#[cfg(any(windows, target_os = "macos"))]
+fn notifier(headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::Notifier>> {
+    (!headless).then(|| std::sync::Arc::new(notify::Desktop) as _)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn notifier(_headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::Notifier>> {
+    None
+}
+
+/// 録画のフォルダを開く道具。常駐アイコンを出す起動の仕方のときだけ。
+#[cfg(any(windows, target_os = "macos"))]
+fn opener(headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::FolderOpener>> {
+    (!headless).then(|| std::sync::Arc::new(notify::Folders) as _)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn opener(_headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::FolderOpener>> {
+    None
 }
 
 #[cfg(any(windows, target_os = "macos"))]

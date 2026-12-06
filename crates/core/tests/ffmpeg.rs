@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::*;
-use splitfeed_core::InputId;
+use splitfeed_core::{Command, InputId};
 use splitfeed_testkit::destination::FakeDestination;
 use splitfeed_testkit::{Recorded, ffmpeg, flv};
 
@@ -182,4 +182,64 @@ async fn ffmpeg_receiver_gets_the_same_payloads() {
     assert_eq!(harness.dest("d").reconnects, 0);
     harness.relay.shutdown().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+/// ffmpeg → 中継 → 録画。書いたファイルは、元と同じ中身・同じ時刻で、別の実装（ffprobe）でも読める。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs ffmpeg"]
+async fn the_recording_is_readable_and_byte_for_byte() {
+    let work = Workdir::new("rec");
+    let source = work.file("source.flv");
+    ffmpeg::generate_flv(&source, 5).await;
+    let media = source_media(&flv::parse(&std::fs::read(&source).unwrap()).unwrap());
+
+    let harness = Harness::start(fast_limits(), Vec::new()).await;
+    let url = format!("rtmp://{}/{APP}/{KEY_LANDSCAPE}", harness.ingest);
+    let pushing = ffmpeg::push(&source, &url, true);
+    harness.wait_input(InputId::Landscape, "publishing").await;
+    harness
+        .relay
+        .send(Command::StartRecording {
+            input: InputId::Landscape,
+            dir: work.0.clone(),
+            file_name: "recording.flv".to_owned(),
+        })
+        .unwrap();
+    ffmpeg::wait(pushing, "push").await;
+    harness.wait_event("recording_stopped").await;
+
+    let recorded =
+        source_media(&flv::parse(&std::fs::read(work.file("recording.flv")).unwrap()).unwrap());
+    let start = media
+        .iter()
+        .position(|m| *m == recorded[0])
+        .expect("found in the source");
+    assert!(
+        start == 0 || recorded[0].is_h264_keyframe(),
+        "starts at the top or at a keyframe"
+    );
+    assert_eq!(recorded[..], media[start..], "byte for byte, to the end");
+    assert!(recorded.len() > 60, "at least two seconds were recorded");
+
+    // 絵だけを数える（ffmpeg が最後に送る「終わりの印」は、絵ではない）。
+    let pictures = recorded
+        .iter()
+        .filter(|m| m.type_id == 9 && m.payload.get(1) == Some(&1))
+        .count() as u64;
+    let shown: Vec<u32> = recorded
+        .iter()
+        .filter(|m| m.type_id == 9 && m.payload.get(1) == Some(&1))
+        .map(|m| m.timestamp)
+        .collect();
+    let (packets, first, last) = ffmpeg::probe_video(&work.file("recording.flv")).await;
+    assert_eq!(packets, pictures, "ffprobe reads every picture");
+    // 時刻は書き換えていない。途中から録り始めたら、最初の絵の時刻は 0 ではない。
+    for (read, written) in [(first, shown[0]), (last, *shown.last().unwrap())] {
+        let written = f64::from(written) / 1000.0;
+        assert!(
+            (read - written).abs() < 0.002,
+            "ffprobe reads a picture at {read} s, the tag says {written} s"
+        );
+    }
+    harness.relay.shutdown().await;
 }

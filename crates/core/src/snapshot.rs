@@ -15,6 +15,27 @@ pub struct Snapshot {
     pub memory: MemoryView,
     pub inputs: Vec<InputView>,
     pub destinations: Vec<DestinationView>,
+    /// 録画。録っている入力と、失敗して止まった入力のぶんだけ。
+    pub recordings: Vec<RecordingView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordingView {
+    pub input: InputId,
+    /// `starting` / `recording` / `failed`
+    pub state: &'static str,
+    /// 失敗して止まった理由。
+    pub reason: Option<ReasonCode>,
+    /// 置いたフォルダ。
+    pub dir: String,
+    pub file_name: String,
+    pub started_unix_ms: u64,
+    /// ファイルに書いた量。
+    pub written_bytes: u64,
+    /// 録画の先頭からの時間（映像と音声の時刻の差。まだ何も書いていなければ 0）。
+    pub position_ms: u64,
+    pub queue_bytes: u64,
+    pub queue_age_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

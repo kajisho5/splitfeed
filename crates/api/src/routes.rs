@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::assets::{Assets, content_type};
 use crate::auth::{Auth, AuthError, SESSION_TTL};
+use crate::extras::RecordingInput;
 use crate::guard::{self, CSRF_HEADER, SESSION_COOKIE};
 use crate::service::{
     ApiError, DestinationInput, ErrorKind, Service, SetInput, SettingsInput, StartInput,
@@ -65,7 +66,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sets/active", post(set_activate))
         .route("/api/sets/{id}", put(set_update).delete(set_delete))
         .route("/api/services", get(services))
-        .route("/api/settings", put(settings_update))
+        .route("/api/settings", get(settings).put(settings_update))
+        .route("/api/settings/recording", put(settings_recording))
+        .route("/api/settings/notify", put(settings_notify))
+        .route("/api/notify/test", post(notify_test))
+        .route("/api/recording/start", post(recording_start))
+        .route("/api/recording/stop", post(recording_stop))
+        .route("/api/recording/{input}/stop", post(recording_stop_one))
+        .route("/api/recording/open-folder", post(recording_open_folder))
+        .route("/api/markers", post(marker_add))
+        .route("/api/line-check", post(line_check))
+        .route("/api/reports", get(reports))
+        .route("/api/reports/{id}", get(report))
         .route("/api/ingest", get(ingest_info))
         .route("/api/ingest/key", post(ingest_key))
         .route("/api/diagnostics", get(diagnostics))
@@ -440,6 +452,81 @@ async fn settings_update(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn settings(State(state): State<AppState>) -> Result<Response, ApiError> {
+    // 空き容量を OS に聞くので、ほかの仕事を待たせない場所で行う。
+    let view = blocking(state.service, |service| Ok(service.settings())).await?;
+    Ok(Json(view).into_response())
+}
+
+async fn settings_recording(
+    State(state): State<AppState>,
+    Json(input): Json<RecordingInput>,
+) -> Result<Response, ApiError> {
+    let view = blocking(state.service, move |service| {
+        service.update_recording(&input)
+    })
+    .await?;
+    Ok(Json(view).into_response())
+}
+
+async fn settings_notify(
+    State(state): State<AppState>,
+    Json(input): Json<splitfeed_config::NotifySettings>,
+) -> Result<Response, ApiError> {
+    let view = blocking(state.service, move |service| service.update_notify(input)).await?;
+    Ok(Json(view).into_response())
+}
+
+async fn notify_test(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    blocking(state.service, |service| service.test_notification()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn recording_open_folder(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    blocking(state.service, |service| service.open_recording_folder()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn recording_start(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.service.start_recording()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn recording_stop_one(
+    State(state): State<AppState>,
+    Path(input): Path<splitfeed_core::InputId>,
+) -> Result<StatusCode, ApiError> {
+    state.service.stop_recording_of(input)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn recording_stop(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    state.service.stop_recording()?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn marker_add(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let marker = blocking(state.service, |service| service.mark()).await?;
+    Ok((StatusCode::CREATED, Json(marker)).into_response())
+}
+
+async fn line_check(State(state): State<AppState>) -> Result<Response, ApiError> {
+    Ok(Json(state.service.line_check().await?).into_response())
+}
+
+async fn reports(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let list = blocking(state.service, |service| service.reports()).await?;
+    Ok(Json(list).into_response())
+}
+
+async fn report(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let found = blocking(state.service, move |service| service.report(&id)).await?;
+    Ok(Json(found).into_response())
 }
 
 async fn ingest_info(State(state): State<AppState>) -> Response {

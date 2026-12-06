@@ -20,12 +20,15 @@ use splitfeed_core::{
     RelayConfig, Secret, Snapshot, StartPolicy,
 };
 use splitfeed_observe::ProcessUsage;
+use splitfeed_observe::alerts::{Alerter, Shape};
+use splitfeed_observe::report::{ReportStore, Tracker};
 use thiserror::Error;
 use time::OffsetDateTime;
 use tokio::sync::watch;
 
 use crate::canary::{self, PcCheck};
 use crate::checks::{self, InputCheck};
+use crate::extras::{Notifier, SessionView};
 
 /// ストリームキーの長さの上限。
 const MAX_KEY_LEN: usize = 512;
@@ -125,6 +128,7 @@ pub fn boot(
         inputs,
         limits: config.limits.to_limits(),
         tls,
+        disk: Arc::new(splitfeed_observe::SystemDisk),
     };
     relay_config.validate()?;
     Ok(Boot {
@@ -184,7 +188,7 @@ pub enum ErrorKind {
 }
 
 impl ApiError {
-    fn invalid(field: &'static str, code: &'static str) -> Self {
+    pub(crate) fn invalid(field: &'static str, code: &'static str) -> Self {
         Self {
             kind: ErrorKind::Invalid,
             code,
@@ -192,7 +196,7 @@ impl ApiError {
         }
     }
 
-    fn plain(kind: ErrorKind, code: &'static str) -> Self {
+    pub(crate) fn plain(kind: ErrorKind, code: &'static str) -> Self {
         Self {
             kind,
             code,
@@ -299,6 +303,8 @@ pub struct StateView {
     pub broadcast: BroadcastView,
     /// 配信前チェック。届いている入力のぶんだけ。
     pub checks: Vec<InputCheck>,
+    /// いまの配信と、録画に付けた印。
+    pub session: SessionView,
 }
 
 /// 配信の始め方と、配信セット。
@@ -351,16 +357,43 @@ pub struct DiagnosticsExport {
 }
 
 pub struct Service {
-    relay: Arc<Relay>,
-    store: Store,
+    pub(crate) relay: Arc<Relay>,
+    pub(crate) store: Store,
     secrets: Box<dyn SecretStore>,
-    config: Mutex<ConfigFile>,
+    pub(crate) config: Mutex<ConfigFile>,
     /// キーが保存されていない配信先の ID。
     keyless: Mutex<Vec<String>>,
     notices: Vec<Notice>,
     pc_check: watch::Sender<PcCheck>,
     canary_path: Option<PathBuf>,
     process: watch::Receiver<Option<ProcessUsage>>,
+    pub(crate) around: Around,
+    /// 配信を見張って、レポートを作るもの。
+    pub(crate) tracker: Mutex<Tracker>,
+    pub(crate) alerter: Mutex<Alerter>,
+    pub(crate) reports: ReportStore,
+    /// 常駐アイコンの形。
+    pub(crate) shape: watch::Sender<Shape>,
+    /// 最後に回線を確かめた時刻。
+    pub(crate) last_line_check: Mutex<Option<std::time::Instant>>,
+    /// この起動のあいだに、最後に保存したレポートの名前。
+    pub(crate) last_report: Mutex<Option<String>>,
+}
+
+/// 窓口が外から受け取るもの（このPCの様子と、本体が用意する道具）。
+pub struct Around {
+    /// rtmps:// の配信先の下見に使う設定。証明書の検証は必ず行う。
+    pub tls: Arc<rustls::ClientConfig>,
+    /// レポートを置くフォルダ。
+    pub reports_dir: PathBuf,
+    /// 録画の置き場所を決めていないときに使うフォルダ。
+    pub default_recording_dir: PathBuf,
+    /// このPCの時刻と世界標準時の差。録画のファイル名に使う。
+    pub utc_offset: time::UtcOffset,
+    /// PC の通知を出す道具。出せない環境では無い。
+    pub notifier: Option<Arc<dyn Notifier>>,
+    /// フォルダを開く道具。開けない環境では無い。
+    pub opener: Option<Arc<dyn crate::extras::FolderOpener>>,
 }
 
 /// 起動のときに読んだもののうち、窓口が引き継ぐ分（[`Boot`] から作る）。
@@ -379,6 +412,7 @@ impl Service {
         loaded: Loaded,
         canary_path: Option<PathBuf>,
         process: watch::Receiver<Option<ProcessUsage>>,
+        around: Around,
     ) -> Self {
         let Loaded {
             config,
@@ -396,10 +430,17 @@ impl Service {
             pc_check,
             canary_path,
             process,
+            tracker: Mutex::new(Tracker::default()),
+            alerter: Mutex::new(Alerter::default()),
+            reports: ReportStore::new(around.reports_dir.clone()),
+            shape: watch::Sender::new(Shape::Normal),
+            last_line_check: Mutex::new(None),
+            last_report: Mutex::new(None),
+            around,
         }
     }
 
-    fn config(&self) -> std::sync::MutexGuard<'_, ConfigFile> {
+    pub(crate) fn config(&self) -> std::sync::MutexGuard<'_, ConfigFile> {
         self.config.lock().expect("config lock")
     }
 
@@ -479,6 +520,7 @@ impl Service {
                     .collect(),
             },
             checks: checks::evaluate(&config, &snapshot.inputs),
+            session: self.session(&snapshot),
             snapshot,
             pc_check: self.pc_check.borrow().clone(),
             notices: self.notices.clone(),
@@ -608,7 +650,7 @@ impl Service {
         Ok(())
     }
 
-    fn save(&self, config: &ConfigFile) -> Result<(), ApiError> {
+    pub(crate) fn save(&self, config: &ConfigFile) -> Result<(), ApiError> {
         self.store
             .save(config)
             .map_err(|_| ApiError::plain(ErrorKind::Internal, "save_failed"))
@@ -867,7 +909,7 @@ impl Service {
     }
 
     /// いま、どこかの配信先へ送っているか（つなぎに行っている途中も含む）。
-    fn broadcasting(&self) -> bool {
+    pub(crate) fn broadcasting(&self) -> bool {
         self.relay
             .snapshot_now()
             .destinations

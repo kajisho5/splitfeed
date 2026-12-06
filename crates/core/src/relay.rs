@@ -20,7 +20,10 @@ use crate::model::{
     ConfigError, DestinationConfig, DestinationState, InputConfig, InputId, RelayConfig, Secret,
 };
 use crate::queue::DestQueue;
-use crate::snapshot::{DestinationView, InputView, LastError, MemoryView, RelayView, Snapshot};
+use crate::record::{self, RecShared, RecState};
+use crate::snapshot::{
+    DestinationView, InputView, LastError, MemoryView, RecordingView, RelayView, Snapshot,
+};
 use crate::worker::{self, DestShared};
 
 /// 状態の写しを書き出す間隔。
@@ -53,6 +56,8 @@ pub(crate) struct Ctx {
     /// 入力のキー。動いている途中で取り替えられる。
     input_keys: Mutex<Vec<InputConfig>>,
     destinations: Mutex<BTreeMap<String, Arc<DestShared>>>,
+    /// 録画。入力ごとに1本まで。
+    recordings: Mutex<[Option<Arc<RecShared>>; 2]>,
     ingest: Mutex<IngestStatus>,
     rates: Mutex<Rates>,
     started: Instant,
@@ -67,6 +72,7 @@ impl Ctx {
             fanout: Fanout::default(),
             events: EventLog::default(),
             destinations: Mutex::new(BTreeMap::new()),
+            recordings: Mutex::new([None, None]),
             ingest: Mutex::new(IngestStatus::default()),
             rates: Mutex::new(Rates::default()),
             started: Instant::now(),
@@ -129,12 +135,37 @@ impl Ctx {
             .collect()
     }
 
+    fn recordings(&self) -> Vec<Arc<RecShared>> {
+        self.recordings
+            .lock()
+            .expect("recordings lock")
+            .iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// 録画が終わったときに呼ぶ。同じ入力で録り直されていたら何もしない。
+    pub(crate) fn forget_recording(&self, shared: &Arc<RecShared>) {
+        let mut recordings = self.recordings.lock().expect("recordings lock");
+        let place = &mut recordings[shared.input.index()];
+        if place
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, shared))
+        {
+            *place = None;
+        }
+    }
+
     /// 1秒ごとの仕事：滞留時間の点検と、受信量・送信量の計算。
     fn tick(&self) {
         let now = Instant::now();
         let destinations = self.destinations();
         for destination in &destinations {
             destination.queue.check_age(now);
+        }
+        for recording in self.recordings() {
+            recording.queue.check_age(now);
         }
         let mut rates = self.rates.lock().expect("rates lock");
         let elapsed = rates.at.map(|at| now.duration_since(at).as_secs_f64());
@@ -261,6 +292,30 @@ impl Ctx {
             },
             inputs,
             destinations,
+            recordings: self
+                .recordings()
+                .into_iter()
+                .map(|recording| {
+                    let queue = recording.queue.stats(now);
+                    let (state, reason) = match recording.state() {
+                        RecState::Starting => ("starting", None),
+                        RecState::Recording => ("recording", None),
+                        RecState::Failed(reason) => ("failed", Some(reason)),
+                    };
+                    RecordingView {
+                        input: recording.input,
+                        state,
+                        reason,
+                        dir: recording.dir.display().to_string(),
+                        file_name: recording.file_name.clone(),
+                        started_unix_ms: unix_ms(recording.started),
+                        written_bytes: recording.written_bytes.load(Ordering::Relaxed),
+                        position_ms: recording.position_ms.load(Ordering::Relaxed),
+                        queue_bytes: queue.bytes,
+                        queue_age_ms: queue.oldest_age.as_millis() as u64,
+                    }
+                })
+                .collect(),
         }
     }
 }
@@ -306,6 +361,7 @@ impl Relay {
             ctx: Arc::clone(&ctx),
             workers: BTreeMap::new(),
             retired: Vec::new(),
+            recorders: [None, None],
             ingest: None,
         };
         let supervisor = tokio::spawn(supervisor.run(receiver, snapshot_tx, destinations));
@@ -351,6 +407,12 @@ impl Relay {
         self.ctx.events.list()
     }
 
+    /// 心臓部の外で起きたこと（通知を出せなかった、など）を、出来事の一覧に足す。
+    /// 秘密情報は入れないこと。
+    pub fn note(&self, code: &'static str, detail: impl Into<String>) {
+        self.ctx.events.record(code, None, None, detail);
+    }
+
     /// 止める。新しい入力を断り、決められた時間だけ残りを送ってから、すべての接続を閉じる。
     /// 戻ったときには、心臓部の仕事は1つも残っていない。
     pub async fn shutdown(self) {
@@ -379,6 +441,8 @@ struct Supervisor {
     workers: BTreeMap<String, WorkerHandle>,
     /// 外した配信先の、まだ終わっていない送信係。
     retired: Vec<JoinHandle<()>>,
+    /// 録画の書き込み係。入力ごとに1つまで。
+    recorders: [Option<(CancellationToken, JoinHandle<()>)>; 2],
     ingest: Option<(CancellationToken, JoinHandle<()>)>,
 }
 
@@ -414,10 +478,18 @@ impl Supervisor {
         for handle in self.workers.values() {
             handle.cancel.cancel();
         }
+        for (cancel, _) in self.recorders.iter().flatten() {
+            cancel.cancel();
+        }
+        let recorders = std::mem::take(&mut self.recorders)
+            .into_iter()
+            .flatten()
+            .map(|(_, task)| task);
         let tasks = std::mem::take(&mut self.workers)
             .into_values()
             .map(|handle| handle.task)
-            .chain(std::mem::take(&mut self.retired));
+            .chain(std::mem::take(&mut self.retired))
+            .chain(recorders);
         for task in tasks {
             if let Err(error) = task.await {
                 self.ctx
@@ -490,6 +562,28 @@ impl Supervisor {
                     handle.shared.retry.notify_waiters();
                 }
             }
+            Command::StartRecording {
+                input,
+                dir,
+                file_name,
+            } => self.start_recording(input, dir, file_name),
+            Command::StopRecording(input) => {
+                let index = input.index();
+                if let Some((cancel, task)) = self.recorders[index].take() {
+                    cancel.cancel();
+                    // 残りを書き終えるのは待たない（命令の列を止めないため）。終わりは止めるときに見届ける。
+                    self.retired.push(task);
+                }
+                // 失敗して止まっていた録画の知らせを片づける。録っている最中のものは、
+                // 書き込み係が終わるときに自分で片づける。
+                let mut recordings = self.ctx.recordings.lock().expect("recordings lock");
+                if recordings[index]
+                    .as_ref()
+                    .is_some_and(|recording| matches!(recording.state(), RecState::Failed(_)))
+                {
+                    recordings[index] = None;
+                }
+            }
             Command::SetInputKey { input, key } => match self.ctx.set_input_key(input, key) {
                 Ok(()) => self
                     .ctx
@@ -502,6 +596,45 @@ impl Supervisor {
                     error.to_string(),
                 ),
             },
+        }
+    }
+
+    fn start_recording(&mut self, input: InputId, dir: std::path::PathBuf, file_name: String) {
+        let index = input.index();
+        let ignore = |ctx: &Ctx, why: &'static str| {
+            ctx.events
+                .record("recording_start_ignored", Some(input), None, why);
+        };
+        if self.recorders[index]
+            .as_ref()
+            .is_some_and(|(_, task)| !task.is_finished())
+        {
+            return ignore(&self.ctx, "this input is already being recorded");
+        }
+        if !self.ctx.config.inputs.iter().any(|known| known.id == input) {
+            return ignore(&self.ctx, "this input is not enabled");
+        }
+        if !matches!(
+            *self.ctx.fanout.slot(input).phase().borrow(),
+            Phase::Active { .. }
+        ) {
+            return ignore(&self.ctx, "the input is not active");
+        }
+        if file_name.is_empty() || file_name.contains(['/', '\\']) {
+            return ignore(&self.ctx, "the file name is not valid");
+        }
+        let limits = &self.ctx.config.limits;
+        let shared = Arc::new(RecShared::new(
+            input,
+            dir,
+            file_name,
+            DestQueue::new(limits.queue_max_bytes, limits.queue_max_age),
+        ));
+        self.ctx.recordings.lock().expect("recordings lock")[index] = Some(Arc::clone(&shared));
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(record::run(Arc::clone(&self.ctx), shared, cancel.clone()));
+        if let Some((_, finished)) = self.recorders[index].replace((cancel, task)) {
+            self.retired.push(finished);
         }
     }
 

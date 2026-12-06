@@ -56,9 +56,20 @@ pub fn destination(id: &str, port: u16, input: InputId) -> DestinationConfig {
     }
 }
 
+/// 空きを好きに変えられる、作り物のディスク。
+pub struct TestDisk(pub std::sync::atomic::AtomicU64);
+
+impl splitfeed_core::record::DiskSpace for TestDisk {
+    fn free_bytes(&self, _dir: &std::path::Path) -> Option<u64> {
+        Some(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 pub struct Harness {
     pub relay: Relay,
     pub ingest: SocketAddr,
+    /// 録画を置く場所の空き。初めは十分にある。
+    pub disk: std::sync::Arc<TestDisk>,
 }
 
 impl Harness {
@@ -74,6 +85,7 @@ impl Harness {
         let ingest: SocketAddr = format!("127.0.0.1:{}", free_port())
             .parse()
             .expect("address");
+        let disk = std::sync::Arc::new(TestDisk(std::sync::atomic::AtomicU64::new(u64::MAX)));
         let config = RelayConfig {
             ingest_addr: ingest,
             app_name: APP.to_owned(),
@@ -89,10 +101,15 @@ impl Harness {
             ],
             limits,
             tls: splitfeed_core::tls::client_config(roots),
+            disk: disk.clone(),
         };
         let relay = Relay::start(config, destinations).expect("valid config");
         relay.send(Command::StartRelay).expect("send");
-        let harness = Self { relay, ingest };
+        let harness = Self {
+            relay,
+            ingest,
+            disk,
+        };
         harness
             .eventually("the relay to accept inputs", || {
                 harness.relay.snapshot_now().relay.accepting

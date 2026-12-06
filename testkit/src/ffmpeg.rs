@@ -87,3 +87,36 @@ pub fn receive(url: &str, path: &Path) -> Child {
 pub async fn wait(child: Child, what: &str) {
     finish(child, what).await;
 }
+
+/// ファイルを ffprobe（ffmpeg と一緒に入る読み手）で読み、映像の枚数と、最初と最後の絵の時刻（秒）を返す。
+/// 中継とは別の実装で「読めること」と「時刻が届いたままであること」を確かめるためのもの。
+pub async fn probe_video(path: &Path) -> (u64, f64, f64) {
+    let program = std::env::var("FFPROBE").unwrap_or_else(|_| "ffprobe".to_owned());
+    let output = Command::new(program)
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "packet=dts_time"])
+        .args(["-of", "default=noprint_wrappers=1:nokey=1"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .expect("start ffprobe; set FFPROBE to its path if it is not on PATH");
+    assert!(
+        output.status.success(),
+        "ffprobe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let times: Vec<f64> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.parse()
+                .unwrap_or_else(|_| panic!("ffprobe reported a time that is not a number: {line}"))
+        })
+        .collect();
+    let first = *times.first().expect("ffprobe read no video packet");
+    let last = *times.last().expect("ffprobe read no video packet");
+    (times.len() as u64, first, last)
+}

@@ -1,10 +1,17 @@
 <script lang="ts">
   // 入力1つと、その先の配信先。線は行の位置を測ってから描く（行の高さが変わってもずれない）。
   import { ApiFailure, api } from '../lib/api';
-  import { fps, kbps, seconds2, secondsLeft, count } from '../lib/format';
+  import { fps, kbps, seconds2, secondsLeft, count, size, span } from '../lib/format';
   import { errorText, has, locale, t, type Key } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
-  import type { CheckWarning, DestinationState, InputCheck, InputView } from '../lib/types';
+  import type {
+    CheckWarning,
+    DestinationState,
+    InputCheck,
+    InputView,
+    LineResult,
+    RecordingRow,
+  } from '../lib/types';
 
   /// 画面に並べる1行。キーなしの配信先は心臓部に載っていないので、ここで行にする。
   export interface Row {
@@ -25,7 +32,21 @@
     rows,
     now,
     check,
-  }: { input: InputView; rows: Row[]; now: number; check: InputCheck | null } = $props();
+    recording,
+    marks,
+    lines,
+  }: {
+    input: InputView;
+    rows: Row[];
+    now: number;
+    check: InputCheck | null;
+    /// この入力の録画。録っていないあいだは無い。
+    recording: RecordingRow | null;
+    /// その録画に付けた印の数。
+    marks: number;
+    /// 回線チェックの結果（配信先の番号ごと）。
+    lines: Record<string, LineResult>;
+  } = $props();
 
   type Tone = '' | 'sub' | 'warn' | 'stop';
   type Line = 'solid' | 'dashed' | 'cut';
@@ -67,14 +88,65 @@
     return parts.join(' · ');
   });
 
+  const isSending = (row: Row) =>
+    ['connecting', 'live', 'backoff', 'needs_resync', 'stopping'].includes(row.state) ||
+    (row.state === 'needs_attention' && row.reason !== 'keyless');
+
   /// この入力の先へ、いま送っている（つなぎに行っている途中も含む）配信先があるか。
-  const sending = $derived(
-    rows.some(
-      (row) =>
-        ['connecting', 'live', 'backoff', 'needs_resync', 'stopping'].includes(row.state) ||
-        (row.state === 'needs_attention' && row.reason !== 'keyless'),
-    ),
-  );
+  const sending = $derived(rows.some(isSending));
+
+  /// 録画の行の見え方。配信先と同じ決まり：動いていれば塗った丸と実線、止まったら四角と切れた線。
+  const REC_LOOK = {
+    starting: { mark: 'ring', tone: 'sub', line: 'dashed' },
+    recording: { mark: 'dot', tone: '', line: 'solid' },
+    failed: { mark: 'square', tone: 'stop', line: 'cut' },
+  } as const;
+  const recLook = $derived(recording ? REC_LOOK[recording.state] : null);
+  const written = $derived(size(recording?.written_bytes ?? 0));
+  const recReason = $derived.by(() => {
+    const key = `rec.reason.${recording?.reason ?? 'unknown'}`;
+    return has(key) ? t(key) : t('rec.reason.unknown');
+  });
+  /// 線の先（配信先の行と、録画の行）。
+  const outs = $derived([
+    ...rows.map((row) => ({ id: row.id, ...LOOK[row.state] })),
+    ...(recLook ? [{ id: '(recording)', ...recLook }] : []),
+  ]);
+
+  /// その行に出す、回線チェックの結果。送り始めた配信先には出さない（もう古い）。
+  function lineOf(row: Row): LineResult | null {
+    return isSending(row) ? null : (lines[row.id] ?? null);
+  }
+
+  function lineText(line: LineResult): string {
+    if (line.failure === null) return t('line.ok', { ms: count(line.elapsed_ms) });
+    const key = `reason.${line.failure}`;
+    const fix = `${key}.fix`;
+    const parts = [has(key) ? t(key) : t('reason.unknown')];
+    if (has(fix)) parts.push(t(fix as Key));
+    return `${t('line.ng')}${parts.join(joint)}`;
+  }
+
+  async function recordingAgain() {
+    delete failed['(recording)'];
+    try {
+      await api.startRecording();
+    } catch (error) {
+      if (error instanceof ApiFailure) failed['(recording)'] = errorText(error.code);
+      else throw error;
+    }
+  }
+
+  async function recordingDismiss() {
+    delete failed['(recording)'];
+    try {
+      await api.stopRecordingOf(input.id);
+    } catch (error) {
+      if (error instanceof ApiFailure) failed['(recording)'] = errorText(error.code);
+      else throw error;
+    }
+  }
+
   /// 受けているが、まだどこにも送っていない（線の途中のスイッチが開いている）。
   const gate = $derived(
     publishing && !sending && rows.some((row) => row.state === 'held' || row.state === 'needs_key'),
@@ -230,6 +302,8 @@
     void rows.map((row) => `${row.id}${row.state}${message(row)}`).join();
     void input.state;
     void gate;
+    void recording?.state;
+    void Object.values(lines).map((line) => `${line.id}${line.failure}`).join();
     void checks.map((row) => `${row.value}${row.whys.join()}`).join();
     measure();
   });
@@ -282,11 +356,11 @@
   </div>
 
   <svg class="wires" aria-hidden="true">
-    {#if wires && rows.length > 0 && wires.ys.length === rows.length}
+    {#if wires && outs.length > 0 && wires.ys.length === outs.length}
       {@const all = [wires.inY, ...wires.ys]}
       {@const stub = Math.min(44, wires.width - wires.x - 20)}
       <g fill="none" stroke-width="2">
-        {#if gate}
+        {#if gate && !recording}
           <!-- 開いたスイッチ：入力からの線はここで止まり、先は点線。 -->
           {@const hinge = Math.max(12, wires.x - 34)}
           <path stroke={COLOR['']} d={`M0 ${wires.inY}H${hinge - 5}`} />
@@ -305,8 +379,7 @@
             d={`M0 ${wires.inY}H${wires.x}M${wires.x} ${Math.min(...all)}V${Math.max(...all)}`}
           />
         {/if}
-        {#each rows as row, index (row.id)}
-          {@const look = LOOK[row.state]}
+        {#each outs as look, index (look.id)}
           {@const y = wires.ys[index] ?? wires.inY}
           {#if look.line === 'cut'}
             <path stroke={COLOR.stop} d={`M${wires.x} ${y}H${wires.x + stub}`} />
@@ -323,13 +396,14 @@
     {/if}
   </svg>
 
-  {#if rows.length === 0}
+  {#if outs.length === 0}
     <p class="none sub">{t('relay.group.empty')}</p>
   {:else}
     <ol class="dests">
       {#each rows as row (row.id)}
         {@const look = LOOK[row.state]}
         {@const text = message(row)}
+        {@const line = lineOf(row)}
         <li class="dest" data-state={row.state}>
           <div class="who">
             <div class="name" title={row.name}>{row.name}</div>
@@ -399,8 +473,62 @@
               {/if}
             </div>
           {/if}
+          {#if line}
+            <div class={`detail ${line.failure === null ? 'sub' : 'warn'}`} data-testid={`line-${row.id}`}>
+              <p>{lineText(line)}</p>
+              {#if line.failure !== null}
+                <div class="actions">
+                  <a class="button" href={`#/destinations/${encodeURIComponent(row.id)}`}>
+                    {t('line.fix')}
+                  </a>
+                </div>
+              {/if}
+            </div>
+          {/if}
         </li>
       {/each}
+      {#if recording && recLook}
+        <li class="dest rec" data-state={recording.state} data-testid={`recording-${input.id}`}>
+          <div class="who">
+            <div class="name">{t('rec.name')}</div>
+            <div class={`status ${recLook.tone}`}>
+              <span class={`mark ${recLook.mark}`}></span>{t(`rec.state.${recording.state}`)}
+            </div>
+          </div>
+          <div class="stats">
+            <div class="stat">
+              <div class="k">{t('rec.stat.written')}</div>
+              <div class="v" class:zero={recording.written_bytes === 0}>
+                {written.value}<small>{written.unit}</small>
+              </div>
+            </div>
+            <div class="stat">
+              <div class="k">{t('rec.stat.elapsed')}</div>
+              <div class="v" class:zero={recording.position_ms === 0}>{span(recording.position_ms)}</div>
+            </div>
+            <div class="stat">
+              <div class="k">{t('rec.stat.marks')}</div>
+              <div class="v" class:zero={marks === 0}>{count(marks)}<small>{t('unit.items')}</small></div>
+            </div>
+          </div>
+          <div class="path" title={recording.dir}>{recording.file_name}</div>
+          {#if recording.state === 'failed'}
+            <div class="detail stop">
+              <p>
+                {recReason}{joint}{t('rec.failed.note')}{#if failed['(recording)']}{joint}{failed[
+                    '(recording)'
+                  ]}{/if}
+              </p>
+              <div class="actions">
+                {#if publishing}
+                  <button onclick={recordingAgain}>{t('rec.again')}</button>
+                {/if}
+                <button onclick={recordingDismiss}>{t('rec.dismiss')}</button>
+              </div>
+            </div>
+          {/if}
+        </li>
+      {/if}
     </ol>
   {/if}
 </section>
@@ -590,6 +718,18 @@
     gap: 16px;
     margin-top: 8px;
     font-size: 13px;
+  }
+
+  .rec .name {
+    font-size: 17px;
+  }
+
+  .path {
+    grid-column: 1 / -1;
+    color: var(--sub);
+    font-size: 13px;
+    margin-top: 6px;
+    overflow-wrap: anywhere;
   }
 
   .detail p {

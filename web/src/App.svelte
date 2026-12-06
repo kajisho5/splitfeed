@@ -7,9 +7,11 @@
   import Inputs from './routes/Inputs.svelte';
   import Translate from './routes/Translate.svelte';
   import Diagnostics from './routes/Diagnostics.svelte';
+  import Reports from './routes/Reports.svelte';
+  import Settings from './routes/Settings.svelte';
   import StopButton from './lib/StopButton.svelte';
 
-  const pages = ['relay', 'destinations', 'inputs', 'translate', 'diagnostics'] as const;
+  const pages = ['relay', 'destinations', 'inputs', 'reports', 'translate', 'diagnostics', 'settings'] as const;
   type Page = (typeof pages)[number];
 
   function read(): { page: Page; arg: string | null } {
@@ -72,8 +74,12 @@
   <Destinations editing={route.arg} />
 {:else if route.page === 'inputs'}
   <Inputs />
+{:else if route.page === 'reports'}
+  <Reports open={route.arg} />
 {:else if route.page === 'translate'}
   <Translate />
+{:else if route.page === 'settings'}
+  <Settings />
 {:else}
   <Diagnostics />
 {/if}

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { ApiFailure, api } from '../lib/api';
-  import { clock, mib } from '../lib/format';
+  import { clock, count, kbps, mib } from '../lib/format';
   import { errorText, locale, t } from '../lib/i18n.svelte';
   import { live, refresh } from '../lib/live.svelte';
   import FirstRun from './FirstRun.svelte';
-  import type { FindingText, InputId, PcCheck } from '../lib/types';
+  import type { FindingText, InputId, LineResult, PcCheck } from '../lib/types';
   import Group, { type Row } from './Group.svelte';
 
   // 届かなくなったことに気づくための、このPCの時計。
@@ -61,6 +61,8 @@
       input,
       rows: all.filter((row) => row.input === input.id),
       check: view.checks.find((check) => check.input === input.id) ?? null,
+      recording: view.recordings.find((recording) => recording.input === input.id) ?? null,
+      marks: view.session.recording_markers.find((entry) => entry.input === input.id)?.markers ?? 0,
     }));
   });
 
@@ -88,6 +90,69 @@
   );
   const sets = $derived(view?.broadcast.sets ?? []);
   const manual = $derived(view?.broadcast.start_mode === 'manual');
+
+  /// 録っている（始めている途中も含む）録画があるか。止まった録画は数えない。
+  const recordingNow = $derived(view?.recordings.some((recording) => recording.state !== 'failed') ?? false);
+  /// 回線チェックの対象（「配信を始める」で送る配信先）があり、まだ送っていない。
+  const canCheck = $derived(!sending && rows.some((row) => row.target));
+  /// 必要な上りの目安：受けている入力ごとに、入力の量 × 送る配信先の数。
+  const need = $derived.by(() => {
+    if (!view || sending) return null;
+    const parts = view.inputs
+      .filter((input) => input.state === 'publishing' && input.bitrate_bps > 0)
+      .map((input) => ({
+        input,
+        count: rows.filter((row) => row.input === input.id && row.target).length,
+      }))
+      .filter((part) => part.count > 0);
+    if (parts.length === 0) return null;
+    const total = parts.reduce((sum, part) => sum + part.input.bitrate_bps * part.count, 0);
+    return {
+      mbps: Math.ceil(total / 1_000_000),
+      parts: parts
+        .map((part) =>
+          t('go.need.part', {
+            name: t(`input.name.${part.input.id}`),
+            kbps: kbps(part.input.bitrate_bps),
+            count: part.count,
+          }),
+        )
+        .join(t('go.need.join')),
+    };
+  });
+
+  let lines = $state<Record<string, LineResult>>({});
+  let checked = $state(false);
+  let checking = $state(false);
+  // 送り始めたら、下見の結果は古い。片づける。
+  $effect(() => {
+    if (sending && checked) {
+      lines = {};
+      checked = false;
+    }
+  });
+
+  async function checkLines() {
+    checking = true;
+    await run(async () => {
+      const results = await api.lineCheck();
+      lines = Object.fromEntries(results.map((result) => [result.id, result]));
+      checked = true;
+    });
+    checking = false;
+  }
+
+  let marked = $state('');
+  let markedTimer: ReturnType<typeof setTimeout> | undefined;
+  async function mark() {
+    await run(async () => {
+      await api.mark();
+      await refresh();
+      marked = t('foot.mark.done', { count: count(live.state?.session.markers ?? 0) });
+      clearTimeout(markedTimer);
+      markedTimer = setTimeout(() => (marked = ''), 4000);
+    });
+  }
 
   let failure = $state('');
   let busy = $state(false);
@@ -173,12 +238,20 @@
       <FirstRun inputs={view.inputs} />
     {:else}
       {#each groups as group (group.input.id)}
-        <Group input={group.input} rows={group.rows} {now} check={group.check} />
+        <Group
+          input={group.input}
+          rows={group.rows}
+          {now}
+          check={group.check}
+          recording={group.recording}
+          marks={group.marks}
+          {lines}
+        />
       {/each}
 
       {#if failure}<p class="stop failure" role="alert">{failure}</p>{/if}
 
-      {#if startable > 0 || sets.length > 0 || (manual && !sending)}
+      {#if startable > 0 || sets.length > 0 || (manual && !sending) || canCheck}
         <section class="go" data-testid="go">
           {#if startable > 0}
             <button class="start" disabled={busy} onclick={() => run(api.startBroadcast)}>
@@ -199,12 +272,20 @@
               {/each}
             </select>
           {/if}
+          {#if canCheck}
+            <button disabled={busy} onclick={checkLines} data-testid="line-check">
+              {checking ? t('line.busy') : checked ? t('line.again') : t('line.check')}
+            </button>
+          {/if}
           {#if startable > 0 && issues > 0}
             <p class="warn">{t('go.issues', { count: issues })}</p>
           {:else if !receiving && !sending}
             <p class="sub">{t('go.waiting')}</p>
           {:else if sending && sets.length > 0}
             <p class="sub">{t('go.set.locked')}</p>
+          {/if}
+          {#if need}
+            <p class="sub need" data-testid="need">{t('go.need', need)}</p>
           {/if}
         </section>
       {/if}
@@ -222,9 +303,20 @@
         <span title={`${t('pc.title')}：${pc.text}`}>{t('pc.title')}：{pc.text}</span>
       </div>
     {/if}
-    {#if sending}
+    {#if sending || recordingNow || receiving}
       <div class="end" class:alone={!pc}>
-        {#if askingStop}
+        {#if marked}<span class="ask" role="status">{marked}</span>{/if}
+        {#if sending || recordingNow}
+          <button disabled={busy} onclick={mark}>{t('foot.mark')}</button>
+        {/if}
+        {#if recordingNow}
+          <button disabled={busy} onclick={() => run(api.stopRecording)}>{t('foot.rec.stop')}</button>
+        {:else if receiving}
+          <button disabled={busy} onclick={() => run(api.startRecording)}>{t('foot.rec.start')}</button>
+        {/if}
+        {#if !sending}
+          <!-- 配信していないあいだは、「配信を終える」は出さない。 -->
+        {:else if askingStop}
           <span class="ask">{t('go.stop.ask')}</span>
           <button class="danger" disabled={busy} onclick={() => run(api.stopBroadcast)}>
             {t('go.stop.confirm')}
@@ -291,6 +383,10 @@
   .go p {
     font-size: 13px;
     min-width: 0;
+  }
+
+  .go .need {
+    flex-basis: 100%;
   }
 
   .end {

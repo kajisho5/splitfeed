@@ -132,9 +132,9 @@ impl DestShared {
 
 /// うまくいかなかった理由。
 #[derive(Debug)]
-struct Failure {
-    code: ReasonCode,
-    detail: String,
+pub(crate) struct Failure {
+    pub code: ReasonCode,
+    pub detail: String,
 }
 
 impl Failure {
@@ -706,7 +706,7 @@ impl Worker {
 }
 
 /// 入力が完全に終わるのを待つ。`generation` があれば、それと違う世代になったときも戻る。
-async fn wait_over(phase: &mut watch::Receiver<Phase>, generation: Option<u64>) {
+pub(crate) async fn wait_over(phase: &mut watch::Receiver<Phase>, generation: Option<u64>) {
     loop {
         match *phase.borrow_and_update() {
             Phase::Idle => return,
@@ -786,17 +786,17 @@ async fn connect_tcp(
     }
 }
 
-/// 配信先へつなぎ、配信開始まで進める。成功したら、配信先が決めたストリーム番号も返す。
-async fn connect(
-    ctx: &Ctx,
-    config: &DestinationConfig,
-    key: &Secret,
-) -> Result<(Framed<Transport>, u32), Failure> {
-    let limits = &ctx.config.limits;
-    let deadline = tokio::time::Instant::now() + limits.connect_timeout;
+/// 名前を引き、つなぎ、rtmps なら暗号の取り決めまで進める。証明書の検証は必ず行う。
+pub(crate) async fn open_transport(
+    tls: &Arc<rustls::ClientConfig>,
+    scheme: Scheme,
+    host: &str,
+    port: u16,
+    deadline: tokio::time::Instant,
+) -> Result<Transport, Failure> {
     let timed_out = || Failure::new(ReasonCode::ConnectTimeout, "connecting took too long");
 
-    let addresses = timeout_at(deadline, lookup_host((config.host.as_str(), config.port)))
+    let addresses = timeout_at(deadline, lookup_host((host, port)))
         .await
         .map_err(|_| timed_out())?
         .map_err(|error| Failure::new(ReasonCode::DnsFailed, error.to_string()))?
@@ -811,23 +811,41 @@ async fn connect(
     let tcp = connect_tcp(addresses, deadline).await?;
     tcp.set_nodelay(true).map_err(io_failure)?;
 
-    let transport = match config.scheme {
-        Scheme::Rtmp => Transport::Plain(tcp),
+    match scheme {
+        Scheme::Rtmp => Ok(Transport::Plain(tcp)),
         Scheme::Rtmps => {
-            let name = ServerName::try_from(config.host.clone()).map_err(|_| {
+            let name = ServerName::try_from(host.to_owned()).map_err(|_| {
                 Failure::new(
                     ReasonCode::InvalidConfig,
                     "the host is not a valid server name",
                 )
             })?;
-            let connector = TlsConnector::from(Arc::clone(&ctx.config.tls));
+            let connector = TlsConnector::from(Arc::clone(tls));
             match timeout_at(deadline, connector.connect(name, tcp)).await {
-                Ok(Ok(stream)) => Transport::Tls(Box::new(stream)),
-                Ok(Err(error)) => return Err(tls_failure(error)),
-                Err(_) => return Err(timed_out()),
+                Ok(Ok(stream)) => Ok(Transport::Tls(Box::new(stream))),
+                Ok(Err(error)) => Err(tls_failure(error)),
+                Err(_) => Err(timed_out()),
             }
         }
-    };
+    }
+}
+
+/// 配信先へつなぎ、配信開始まで進める。成功したら、配信先が決めたストリーム番号も返す。
+async fn connect(
+    ctx: &Ctx,
+    config: &DestinationConfig,
+    key: &Secret,
+) -> Result<(Framed<Transport>, u32), Failure> {
+    let limits = &ctx.config.limits;
+    let deadline = tokio::time::Instant::now() + limits.connect_timeout;
+    let transport = open_transport(
+        &ctx.config.tls,
+        config.scheme,
+        &config.host,
+        config.port,
+        deadline,
+    )
+    .await?;
 
     match timeout(
         limits.connect_timeout,
