@@ -72,7 +72,19 @@ impl splitfeed_api::Notifier for Notes {
     }
 }
 
+/// 開こうとしたフォルダを控えるだけの、作り物。
+#[derive(Default)]
+struct Opened(std::sync::Mutex<Vec<std::path::PathBuf>>);
+
+impl splitfeed_api::FolderOpener for Opened {
+    fn open(&self, dir: &std::path::Path) -> Result<(), String> {
+        self.0.lock().unwrap().push(dir.to_owned());
+        Ok(())
+    }
+}
+
 struct App {
+    opened: Arc<Opened>,
     notes: Arc<Notes>,
     port: u16,
     ingest: std::net::SocketAddr,
@@ -111,6 +123,7 @@ impl App {
         relay.send(Command::StartRelay).unwrap();
 
         let notifier = Arc::new(Notes::default());
+        let opened = Arc::new(Opened::default());
         let cancel = CancellationToken::new();
         let service = Arc::new(Service::new(
             Arc::clone(&relay),
@@ -129,6 +142,7 @@ impl App {
                 default_recording_dir: dir.path().join("recordings"),
                 utc_offset: time::UtcOffset::UTC,
                 notifier: Some(Arc::clone(&notifier) as Arc<dyn splitfeed_api::Notifier>),
+                opener: Some(Arc::clone(&opened) as Arc<dyn splitfeed_api::FolderOpener>),
             },
         ));
         tokio::spawn(Arc::clone(&service).watch_broadcast(cancel.clone()));
@@ -145,6 +159,7 @@ impl App {
         };
         tokio::spawn(splitfeed_api::serve(listener, state, cancel.clone()));
         App {
+            opened,
             notes: notifier,
             port,
             ingest,
@@ -1221,6 +1236,18 @@ async fn recording_markers_reports_line_check_and_alerts() {
         serde_json::json!({ "destination": true, "input": true, "recording": true })
     );
     assert_eq!(settings["notify_available"], true);
+    assert_eq!(settings["can_open_folder"], true);
+    assert_eq!(settings["recording"]["min_free_bytes"], 5u64 << 30);
+
+    // 録画のフォルダを開く：渡すのは、いまの置き場所だけ。
+    let reply = app
+        .call(&login, "POST", "/api/recording/open-folder", "")
+        .await;
+    assert_eq!(reply.status, 204);
+    assert_eq!(
+        *app.opened.0.lock().unwrap(),
+        vec![app.dir.path().join("recordings")]
+    );
 
     // 置き場所は、フルパスで、その場で書けることを確かめてから保存する。
     let reply = app

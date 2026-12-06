@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use splitfeed_config::{NotifySettings, StartMode};
 use splitfeed_core::probe::{Probe, probe};
+use splitfeed_core::record::DiskSpace;
 use splitfeed_core::{Command, InputId, Scheme, Snapshot};
 use splitfeed_observe::alerts::{self, Alert, AlertKind, Shape, Toggles};
+use splitfeed_observe::disk::SystemDisk;
 use splitfeed_observe::report::{self, MarkError, Marker, Report, ReportSummary};
 use time::OffsetDateTime;
 use time::macros::format_description;
@@ -29,6 +31,12 @@ pub const LINE_CHECK_EVERY: Duration = Duration::from_secs(10);
 pub trait Notifier: Send + Sync {
     /// 通知を出す。出せなかったら、理由（秘密を含まない短い文）を返す。
     fn notify(&self, alert: &Alert) -> Result<(), String>;
+}
+
+/// フォルダを、このPCのファイルの一覧（エクスプローラー、Finder）で開く道具。本体が用意する。
+pub trait FolderOpener: Send + Sync {
+    /// 開く。開けなかったら、理由（秘密を含まない短い文）を返す。
+    fn open(&self, dir: &Path) -> Result<(), String>;
 }
 
 /// いまの配信と、付けた印。
@@ -56,6 +64,8 @@ pub struct SettingsView {
     pub notify: NotifySettings,
     /// このPC・この起動の仕方で、PC の通知を出せるか。
     pub notify_available: bool,
+    /// 録画のフォルダを、このPCのファイルの一覧で開けるか。
+    pub can_open_folder: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +75,10 @@ pub struct RecordingView {
     /// 置き場所を決めていない（初めの場所を使っている）。
     pub dir_is_default: bool,
     pub with_broadcast: bool,
+    /// 置き場所の空き。分からないときは無い。
+    pub free_bytes: Option<u64>,
+    /// 空きがこれを切ったら、録画を止める。
+    pub min_free_bytes: u64,
 }
 
 /// 画面から受け取る録画の設定。
@@ -230,9 +244,12 @@ impl Service {
                 dir: dir.display().to_string(),
                 dir_is_default: config.recording.dir.is_empty(),
                 with_broadcast: config.recording.with_broadcast,
+                free_bytes: SystemDisk.free_bytes(&dir),
+                min_free_bytes: config.limits.to_limits().recording_min_free_bytes,
             },
             notify: config.notify,
             notify_available: self.around.notifier.is_some(),
+            can_open_folder: self.around.opener.is_some(),
         }
     }
 
@@ -274,6 +291,21 @@ impl Service {
         *config = next;
         drop(config);
         Ok(self.settings())
+    }
+
+    /// 録画のフォルダを、このPCのファイルの一覧で開く。
+    pub fn open_recording_folder(&self) -> Result<(), ApiError> {
+        let Some(opener) = &self.around.opener else {
+            return Err(ApiError::plain(ErrorKind::Conflict, "open_unavailable"));
+        };
+        let dir = self.recording_dir();
+        // まだ1度も録っていなければ、フォルダが無い。開けるように作っておく。
+        std::fs::create_dir_all(&dir)
+            .map_err(|_| ApiError::plain(ErrorKind::Internal, "open_failed"))?;
+        opener.open(&dir).map_err(|reason| {
+            self.relay.note("open_failed", reason);
+            ApiError::plain(ErrorKind::Internal, "open_failed")
+        })
     }
 
     /// ためしの通知を出す。

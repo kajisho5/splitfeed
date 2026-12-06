@@ -117,3 +117,23 @@ mod tests {
         }
     }
 }
+
+/// フォルダを、OS のファイルの一覧（エクスプローラー、Finder）で開く道具。
+#[cfg(any(windows, target_os = "macos"))]
+pub struct Folders;
+
+#[cfg(any(windows, target_os = "macos"))]
+impl splitfeed_api::FolderOpener for Folders {
+    fn open(&self, dir: &std::path::Path) -> Result<(), String> {
+        // OS に初めからある道具に、フォルダの場所だけを渡す。開いた窓の終わりは待たない。
+        #[cfg(windows)]
+        const TOOL: &str = "explorer.exe";
+        #[cfg(target_os = "macos")]
+        const TOOL: &str = "/usr/bin/open";
+        std::process::Command::new(TOOL)
+            .arg(dir)
+            .spawn()
+            .map(drop)
+            .map_err(|error| error.kind().to_string())
+    }
+}

@@ -67,6 +67,7 @@ fn main() -> ExitCode {
     let options = Options {
         utc_offset,
         notifier: notifier(headless),
+        opener: opener(headless),
     };
     let engine = match Engine::start(&data_dir, options) {
         Ok(engine) => engine,
@@ -96,6 +97,17 @@ fn notifier(headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::Notifier
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn notifier(_headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::Notifier>> {
+    None
+}
+
+/// 録画のフォルダを開く道具。常駐アイコンを出す起動の仕方のときだけ。
+#[cfg(any(windows, target_os = "macos"))]
+fn opener(headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::FolderOpener>> {
+    (!headless).then(|| std::sync::Arc::new(notify::Folders) as _)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn opener(_headless: bool) -> Option<std::sync::Arc<dyn splitfeed_api::FolderOpener>> {
     None
 }
 

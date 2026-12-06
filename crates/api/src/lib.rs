@@ -19,6 +19,6 @@ pub mod service;
 
 pub use assets::Assets;
 pub use auth::Auth;
-pub use extras::Notifier;
+pub use extras::{FolderOpener, Notifier};
 pub use routes::{AppState, router, serve};
 pub use service::{Around, Boot, BootError, Loaded, Notice, Service, boot};

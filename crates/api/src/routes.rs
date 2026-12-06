@@ -72,6 +72,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/notify/test", post(notify_test))
         .route("/api/recording/start", post(recording_start))
         .route("/api/recording/stop", post(recording_stop))
+        .route("/api/recording/open-folder", post(recording_open_folder))
         .route("/api/markers", post(marker_add))
         .route("/api/line-check", post(line_check))
         .route("/api/reports", get(reports))
@@ -452,8 +453,10 @@ async fn settings_update(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn settings(State(state): State<AppState>) -> Response {
-    Json(state.service.settings()).into_response()
+async fn settings(State(state): State<AppState>) -> Result<Response, ApiError> {
+    // 空き容量を OS に聞くので、ほかの仕事を待たせない場所で行う。
+    let view = blocking(state.service, |service| Ok(service.settings())).await?;
+    Ok(Json(view).into_response())
 }
 
 async fn settings_recording(
@@ -477,6 +480,11 @@ async fn settings_notify(
 
 async fn notify_test(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     blocking(state.service, |service| service.test_notification()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn recording_open_folder(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    blocking(state.service, |service| service.open_recording_folder()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

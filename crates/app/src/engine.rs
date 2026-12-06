@@ -103,6 +103,8 @@ pub struct Options {
     pub utc_offset: time::UtcOffset,
     /// PC の通知を出す道具。出せない環境では無い。
     pub notifier: Option<Arc<dyn Notifier>>,
+    /// フォルダを開く道具。開けない環境では無い。
+    pub opener: Option<Arc<dyn splitfeed_api::FolderOpener>>,
 }
 
 pub struct Engine {
@@ -204,6 +206,7 @@ impl Engine {
                 default_recording_dir: crate::paths::default_recording_dir(data_dir),
                 utc_offset: options.utc_offset,
                 notifier: options.notifier,
+                opener: options.opener,
             },
         ));
         let shape = service.shape();
