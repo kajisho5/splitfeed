@@ -226,14 +226,20 @@ async fn the_recording_is_readable_and_byte_for_byte() {
         .iter()
         .filter(|m| m.type_id == 9 && m.payload.get(1) == Some(&1))
         .count() as u64;
-    let (packets, seconds) = ffmpeg::probe_video(&work.file("recording.flv")).await;
+    let shown: Vec<u32> = recorded
+        .iter()
+        .filter(|m| m.type_id == 9 && m.payload.get(1) == Some(&1))
+        .map(|m| m.timestamp)
+        .collect();
+    let (packets, first, last) = ffmpeg::probe_video(&work.file("recording.flv")).await;
     assert_eq!(packets, pictures, "ffprobe reads every picture");
-    let first = recorded[0].timestamp;
-    let last = recorded.last().unwrap().timestamp;
-    let expected = f64::from(last - first) / 1000.0;
-    assert!(
-        (seconds - expected).abs() < 0.5,
-        "ffprobe says {seconds} s, the tags span {expected} s"
-    );
+    // 時刻は書き換えていない。途中から録り始めたら、最初の絵の時刻は 0 ではない。
+    for (read, written) in [(first, shown[0]), (last, *shown.last().unwrap())] {
+        let written = f64::from(written) / 1000.0;
+        assert!(
+            (read - written).abs() < 0.002,
+            "ffprobe reads a picture at {read} s, the tag says {written} s"
+        );
+    }
     harness.relay.shutdown().await;
 }
