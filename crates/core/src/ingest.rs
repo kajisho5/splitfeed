@@ -498,6 +498,7 @@ mod tests {
                 ..Limits::default()
             },
             tls: crate::tls::client_config(rustls::RootCertStore::empty()),
+            disk: std::sync::Arc::new(crate::record::UnknownDisk),
         })
     }
 

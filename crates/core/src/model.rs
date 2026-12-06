@@ -190,6 +190,8 @@ pub struct Limits {
     pub drain_timeout: Duration,
     /// 入力が切れてから、同じ入力の入り直しを待つ時間。
     pub input_reconnect_grace: Duration,
+    /// 録画を置く場所の空きがこれを下回ったら、録画だけを止める（バイト）。
+    pub recording_min_free_bytes: u64,
 }
 
 impl Default for Limits {
@@ -206,6 +208,7 @@ impl Default for Limits {
             backoff_max: Duration::from_secs(30),
             drain_timeout: Duration::from_secs(5),
             input_reconnect_grace: Duration::from_secs(10),
+            recording_min_free_bytes: 5 * 1024 * MIB,
         }
     }
 }
@@ -264,6 +267,8 @@ pub struct RelayConfig {
     pub limits: Limits,
     /// RTMPS 出力用の設定。証明書の検証は必ず行う（[`crate::tls`] で作る）。
     pub tls: Arc<rustls::ClientConfig>,
+    /// 録画を置く場所の空きを調べる道具。
+    pub disk: Arc<dyn crate::record::DiskSpace>,
 }
 
 impl RelayConfig {
@@ -352,6 +357,13 @@ pub enum ReasonCode {
     QueueAgeExceeded,
     /// 全体のメモリ予算を空けるために切った（過負荷）。
     GlobalMemoryBudget,
+    // 録画だけに起きるもの
+    /// 録画を置く場所の空きが足りない。
+    DiskLow,
+    /// 録画のファイルを作れなかった。
+    FileCreateFailed,
+    /// 録画のファイルに書けなかった。
+    FileWriteFailed,
 }
 
 impl ReasonCode {
@@ -386,6 +398,9 @@ impl ReasonCode {
             ReasonCode::QueueBytesExceeded => "queue_bytes_exceeded",
             ReasonCode::QueueAgeExceeded => "queue_age_exceeded",
             ReasonCode::GlobalMemoryBudget => "global_memory_budget",
+            ReasonCode::DiskLow => "disk_low",
+            ReasonCode::FileCreateFailed => "file_create_failed",
+            ReasonCode::FileWriteFailed => "file_write_failed",
         }
     }
 }
@@ -446,6 +461,7 @@ mod tests {
             }],
             limits: Limits::default(),
             tls: crate::tls::client_config(rustls::RootCertStore::empty()),
+            disk: Arc::new(crate::record::UnknownDisk),
         }
     }
 

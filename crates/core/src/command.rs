@@ -1,6 +1,8 @@
 //! 画面などから心臓部へ送る命令。送った側は返事を待たない。
 //! 結果は「状態の写し」と「出来事」に現れる。
 
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 use crate::model::{ConfigError, DestinationConfig, InputId, Secret};
@@ -23,6 +25,16 @@ pub enum Command {
     StopDestinations(Vec<String>),
     /// 要確認になった配信先を、もう一度つなぎに行かせる。
     RetryDestination(String),
+    /// その入力の録画を始める。入力が来ていなければ効かない。配信先へ送っていなくても録れる。
+    StartRecording {
+        input: InputId,
+        /// 置くフォルダ。無ければ作る。
+        dir: PathBuf,
+        /// ファイルの名前。同じ名前のファイルがあれば、上書きせずに失敗にする。
+        file_name: String,
+    },
+    /// その入力の録画を止める。失敗して止まっていた録画の知らせも片づける。
+    StopRecording(InputId),
     /// 入力のキーを取り替える。いま送っている入力は切らず、次につなぐときから新しいキーになる。
     SetInputKey {
         input: InputId,

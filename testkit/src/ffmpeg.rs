@@ -87,3 +87,35 @@ pub fn receive(url: &str, path: &Path) -> Child {
 pub async fn wait(child: Child, what: &str) {
     finish(child, what).await;
 }
+
+/// ファイルを ffprobe（ffmpeg と一緒に入る読み手）で読み、映像の枚数と長さ（秒）を返す。
+/// 中継とは別の実装で「読めること」を確かめるためのもの。
+pub async fn probe_video(path: &Path) -> (u64, f64) {
+    let program = std::env::var("FFPROBE").unwrap_or_else(|_| "ffprobe".to_owned());
+    let output = Command::new(program)
+        .args(["-v", "error", "-select_streams", "v:0", "-count_packets"])
+        .args(["-show_entries", "stream=nb_read_packets:format=duration"])
+        .args(["-of", "default=noprint_wrappers=1"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .expect("start ffprobe; set FFPROBE to its path if it is not on PATH");
+    assert!(
+        output.status.success(),
+        "ffprobe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let value = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_else(|| panic!("ffprobe did not report {name}: {text}"))
+            .trim()
+            .to_owned()
+    };
+    (
+        value("nb_read_packets").parse().expect("packet count"),
+        value("duration").parse().expect("duration"),
+    )
+}

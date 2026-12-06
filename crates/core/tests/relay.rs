@@ -1005,6 +1005,7 @@ async fn reports_a_busy_ingest_port() {
             }],
             limits: fast_limits(),
             tls: splitfeed_core::tls::client_config(rustls::RootCertStore::empty()),
+            disk: std::sync::Arc::new(splitfeed_core::record::UnknownDisk),
         },
         Vec::new(),
     )
